@@ -8,14 +8,17 @@ use aya::maps::{HashMap, Map};
 
 use super::abi::{
     PORT_ACTION_PASS, PROTO_TCP, PROTO_UDP, TC_FLAG_EXCLUDE_SOURCE, TC_FLAG_EXCLUDE_SOURCE_MAC,
-    TC_FLAG_HOST_IPV4, TC_FLAG_HOST_IPV6, TC_FLAG_INCLUDE_SOURCE, TC_FLAG_INCLUDE_SOURCE_MAC,
+    TC_FLAG_FORCE_INTERCEPT_IPV4, TC_FLAG_FORCE_INTERCEPT_IPV6, TC_FLAG_HOST_IPV4,
+    TC_FLAG_HOST_IPV6, TC_FLAG_INCLUDE_SOURCE, TC_FLAG_INCLUDE_SOURCE_MAC,
     TC_FLAG_LOCAL_BYPASS_IPV4, TC_FLAG_LOCAL_BYPASS_IPV6, TC_FLAG_LOCAL_BYPASS_PORT,
     TC_FLAG_SHARED_BYPASS_IPV4, TC_FLAG_SHARED_BYPASS_IPV6, TC_FLAG_SHARED_BYPASS_PORT,
     TC_FLAG_SHARED_DEFAULT_BYPASS, TC_FLAG_UID_DEFAULT_BYPASS, TC_FLAG_UID_POLICY, TcIpv4Key,
     TcIpv6Key, TcMacKey, TcPortKey, split_cidrs, uid_range_prefixes,
 };
+use super::guard::{IPV4_UNROUTED, IPV6_UNROUTED};
 use super::{EbpfConfig, EbpfPortRange};
 use crate::Platform;
+use ipnetwork::IpNetwork;
 
 pub(crate) fn populate_static_policies(
     bpf: &mut Ebpf,
@@ -124,7 +127,12 @@ fn populate_shared_policy(
             &config.shared.exclude_mac_address,
         )?;
     }
-    let (sb4, sb6) = split_cidrs(&config.shared.bypass_cidrs);
+    let (mut sb4, mut sb6) = split_cidrs(&config.shared.bypass_cidrs);
+    if config.shared.bypass_private_address {
+        let (priv4, priv6) = private_bypass_cidrs();
+        sb4.extend(priv4);
+        sb6.extend(priv6);
+    }
     if !sb4.is_empty() {
         flags |= TC_FLAG_SHARED_BYPASS_IPV4;
         insert_lpm4(bpf.map_mut("tc_shared_bypass_ipv4"), &sb4)?;
@@ -132,6 +140,15 @@ fn populate_shared_policy(
     if !sb6.is_empty() {
         flags |= TC_FLAG_SHARED_BYPASS_IPV6;
         insert_lpm6(bpf.map_mut("tc_shared_bypass_ipv6"), &sb6)?;
+    }
+    let (sf4, sf6) = split_cidrs(&config.shared.bypass_exclude_cidrs);
+    if !sf4.is_empty() {
+        flags |= TC_FLAG_FORCE_INTERCEPT_IPV4;
+        insert_lpm4(bpf.map_mut("tc_shared_force4"), &sf4)?;
+    }
+    if !sf6.is_empty() {
+        flags |= TC_FLAG_FORCE_INTERCEPT_IPV6;
+        insert_lpm6(bpf.map_mut("tc_shared_force6"), &sf6)?;
     }
     if !config.shared.bypass_ports.is_empty() {
         flags |= TC_FLAG_SHARED_BYPASS_PORT;
@@ -161,6 +178,15 @@ fn populate_local_policy(
         flags |= TC_FLAG_LOCAL_BYPASS_IPV6;
         insert_lpm6(bpf.map_mut("tc_local_bypass_ipv6"), &lb6)?;
     }
+    let (lf4, lf6) = split_cidrs(&config.local.bypass_exclude_cidrs);
+    if !lf4.is_empty() {
+        flags |= TC_FLAG_FORCE_INTERCEPT_IPV4;
+        insert_lpm4(bpf.map_mut("tc_local_force4"), &lf4)?;
+    }
+    if !lf6.is_empty() {
+        flags |= TC_FLAG_FORCE_INTERCEPT_IPV6;
+        insert_lpm6(bpf.map_mut("tc_local_force6"), &lf6)?;
+    }
     if !config.local.bypass_ports.is_empty() {
         flags |= TC_FLAG_LOCAL_BYPASS_PORT;
         insert_ports(
@@ -171,6 +197,17 @@ fn populate_local_policy(
         )?;
     }
     Ok(flags)
+}
+
+type SplitCidrList = (Vec<(Ipv4Addr, u8)>, Vec<(Ipv6Addr, u8)>);
+
+fn private_bypass_cidrs() -> SplitCidrList {
+    let networks: Vec<IpNetwork> = IPV4_UNROUTED
+        .iter()
+        .chain(IPV6_UNROUTED.iter())
+        .filter_map(|cidr| cidr.parse::<IpNetwork>().ok())
+        .collect();
+    split_cidrs(&networks)
 }
 
 fn insert_lpm4(map: Option<&mut Map>, cidrs: &[(Ipv4Addr, u8)]) -> io::Result<()> {
@@ -344,4 +381,18 @@ pub(crate) fn replace_ports(
 
 pub(crate) fn map_err<E: std::fmt::Display>(err: E) -> io::Error {
     io::Error::other(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_bypass_cidrs_parses_all_unrouted_ranges() {
+        let (v4, v6) = private_bypass_cidrs();
+        assert_eq!(v4.len(), IPV4_UNROUTED.len());
+        assert_eq!(v6.len(), IPV6_UNROUTED.len());
+        assert!(v4.contains(&(Ipv4Addr::new(192, 168, 0, 0), 16)));
+        assert!(v6.contains(&(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7)));
+    }
 }

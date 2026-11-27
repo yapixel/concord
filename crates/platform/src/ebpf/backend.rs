@@ -65,23 +65,30 @@ impl SelfBypassHandle {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TcAttachSpec {
+    pub iface: String,
+    pub ifindex: u32,
+    pub egress: bool,
+    pub prog_name: String,
+    pub priority: u16,
+}
+
 pub struct TcAttachment {
-    iface: String,
-    egress: bool,
-    prog_name: String,
+    spec: TcAttachSpec,
 }
 
 impl Drop for TcAttachment {
     fn drop(&mut self) {
-        let Ok(c_iface) = CString::new(self.iface.as_str()) else {
+        let Ok(c_iface) = CString::new(self.spec.iface.as_str()) else {
             return;
         };
-        let parent = if self.egress {
+        let parent = if self.spec.egress {
             TcAttachType::Egress.into()
         } else {
             TcAttachType::Ingress.into()
         };
-        let _ = tc::qdisc_detach_program(c_iface.as_c_str(), parent, &self.prog_name);
+        let _ = tc::qdisc_detach_program(c_iface.as_c_str(), parent, &self.spec.prog_name);
     }
 }
 
@@ -270,27 +277,18 @@ impl TcBackend {
         } else {
             "sing_ebpf_tc_isolated_delivery"
         };
+        let spec = TcAttachSpec {
+            iface: ifname.to_string(),
+            ifindex: read_iface_index(ifname),
+            egress: false,
+            prog_name: prog_name.to_string(),
+            priority,
+        };
         let mut bpf = lock(&self.bpf);
-        let attachment = attach_tc_prog(&mut bpf, ifname, false, prog_name, priority)?;
+        let attachment = attach_tc_prog(&mut bpf, &spec)?;
         // Private namespace owns and reclaims the veth on worker shutdown.
         std::mem::forget(attachment);
         Ok(())
-    }
-
-    pub fn attach_return_in_host_ns(
-        &self,
-        ifname: &str,
-        priority: u16,
-    ) -> io::Result<TcAttachment> {
-        validate_iface_name(ifname)?;
-        let mut bpf = lock(&self.bpf);
-        attach_tc_prog(
-            &mut bpf,
-            ifname,
-            false,
-            "sing_ebpf_tc_isolated_return",
-            priority,
-        )
     }
 
     pub fn set_vpn_ready(&self, ready: bool) -> io::Result<()> {
@@ -341,14 +339,13 @@ impl TcBackend {
         Ok(())
     }
 
-    pub fn attach_host_interfaces(
-        &self,
+    pub fn build_host_attach_specs(
         local_if: Option<&str>,
         shared_ifs: &[String],
+        return_if: Option<&str>,
         priority: u16,
-    ) -> io::Result<Vec<TcAttachment>> {
-        let mut out = Vec::new();
-        let mut bpf = lock(&self.bpf);
+    ) -> io::Result<Vec<TcAttachSpec>> {
+        let mut specs = Vec::new();
         if let Some(iface) = local_if
             && !iface.is_empty()
         {
@@ -358,7 +355,13 @@ impl TcBackend {
             } else {
                 "sing_ebpf_tc_local_raw_isolated"
             };
-            out.push(attach_tc_prog(&mut bpf, iface, true, prog_name, priority)?);
+            specs.push(TcAttachSpec {
+                iface: iface.to_string(),
+                ifindex: read_iface_index(iface),
+                egress: true,
+                prog_name: prog_name.to_string(),
+                priority,
+            });
         }
         for iface in shared_ifs {
             if iface.is_empty() {
@@ -370,9 +373,47 @@ impl TcBackend {
             } else {
                 "sing_ebpf_tc_shared_raw_isolated"
             };
-            out.push(attach_tc_prog(&mut bpf, iface, false, prog_name, priority)?);
+            specs.push(TcAttachSpec {
+                iface: iface.to_string(),
+                ifindex: read_iface_index(iface),
+                egress: false,
+                prog_name: prog_name.to_string(),
+                priority,
+            });
         }
-        Ok(out)
+        if let Some(iface) = return_if
+            && !iface.is_empty()
+        {
+            validate_iface_name(iface)?;
+            specs.push(TcAttachSpec {
+                iface: iface.to_string(),
+                ifindex: read_iface_index(iface),
+                egress: false,
+                prog_name: "sing_ebpf_tc_isolated_return".to_string(),
+                priority,
+            });
+        }
+        Ok(specs)
+    }
+
+    pub fn reconcile_attachments(
+        &self,
+        current: &mut Vec<TcAttachment>,
+        desired: &[TcAttachSpec],
+    ) -> io::Result<()> {
+        // Drop removed or recreated attachments first so qdisc slots are freed before re-attaching,
+        // while keeping unchanged interfaces attached with zero traffic gap.
+        current.retain(|att| desired.iter().any(|spec| spec == &att.spec));
+        let missing = plan_missing_attachments(current, desired);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let mut bpf = lock(&self.bpf);
+        for spec in missing {
+            let att = attach_tc_prog(&mut bpf, &spec)?;
+            current.push(att);
+        }
+        Ok(())
     }
 
     pub fn lookup_assignment(
@@ -445,25 +486,30 @@ impl TcBackend {
     }
 }
 
-fn attach_tc_prog(
-    bpf: &mut Ebpf,
-    iface: &str,
-    egress: bool,
-    prog_name: &str,
-    priority: u16,
-) -> io::Result<TcAttachment> {
-    let c_iface = CString::new(iface)
+fn plan_missing_attachments(
+    current: &[TcAttachment],
+    desired: &[TcAttachSpec],
+) -> Vec<TcAttachSpec> {
+    desired
+        .iter()
+        .filter(|spec| !current.iter().any(|att| &att.spec == *spec))
+        .cloned()
+        .collect()
+}
+
+fn attach_tc_prog(bpf: &mut Ebpf, spec: &TcAttachSpec) -> io::Result<TcAttachment> {
+    let c_iface = CString::new(spec.iface.as_str())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"))?;
     let _ = tc::qdisc_add_clsact(c_iface.as_c_str());
-    let attach_type = if egress {
+    let attach_type = if spec.egress {
         TcAttachType::Egress
     } else {
         TcAttachType::Ingress
     };
-    let handle = TcHandle::from(0x7000u32 + u32::from(egress));
+    let handle = TcHandle::from(0x7000u32 + u32::from(spec.egress));
     let prog: &mut SchedClassifier = bpf
-        .program_mut(prog_name)
-        .ok_or_else(|| io::Error::other(format!("missing BPF program {prog_name}")))?
+        .program_mut(&spec.prog_name)
+        .ok_or_else(|| io::Error::other(format!("missing BPF program {}", spec.prog_name)))?
         .try_into()
         .map_err(|err| io::Error::other(format!("{err}")))?;
     let link_id = prog
@@ -472,22 +518,37 @@ fn attach_tc_prog(
             TcAttach::Netlink {
                 parent: attach_type.into(),
                 options: NlOptions {
-                    priority,
+                    priority: spec.priority,
                     handle,
                     classid: None,
                 },
             },
         )
-        .map_err(|err| io::Error::other(format!("attach tc {prog_name} on {iface}: {err}")))?;
+        .map_err(|err| {
+            io::Error::other(format!(
+                "attach tc {} on {}: {err}",
+                spec.prog_name, spec.iface
+            ))
+        })?;
     // Detach immediately when TcAttachment drops; prevent Aya's internal ProgramData drop from double-detaching.
     if let Ok(link) = prog.take_link(link_id) {
         std::mem::forget(link);
     }
-    Ok(TcAttachment {
-        iface: iface.to_string(),
-        egress,
-        prog_name: prog_name.to_string(),
-    })
+    Ok(TcAttachment { spec: spec.clone() })
+}
+
+fn read_iface_index(iface: &str) -> u32 {
+    if validate_iface_name(iface).is_err() {
+        return 0;
+    }
+    std::fs::read_to_string(format!("/sys/class/net/{iface}/ifindex"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+fn is_ethernet_arphrd(arphrd: u32) -> bool {
+    arphrd == 1
 }
 
 fn interface_has_ethernet(iface: &str) -> bool {
@@ -495,7 +556,7 @@ fn interface_has_ethernet(iface: &str) -> bool {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())
-        != Some(65534)
+        .is_some_and(is_ethernet_arphrd)
 }
 
 fn monotonic_ns() -> u64 {
@@ -518,5 +579,33 @@ fn set_flag_bit(flags: &mut u32, bit: u32, enabled: bool) {
         *flags |= bit;
     } else {
         *flags &= !bit;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ethernet_framing_requires_arphrd_ether() {
+        assert!(is_ethernet_arphrd(1));
+        assert!(!is_ethernet_arphrd(519));
+        assert!(!is_ethernet_arphrd(65534));
+        assert!(!is_ethernet_arphrd(772));
+    }
+
+    #[test]
+    fn host_attach_specs_keep_unchanged_and_replace_recreated_ifaces() {
+        let specs = TcBackend::build_host_attach_specs(
+            Some("wlan0"),
+            &["rndis0".to_string()],
+            Some("sbts0"),
+            2,
+        )
+        .unwrap();
+        assert_eq!(specs.len(), 3);
+        assert!(specs[0].egress);
+        assert!(!specs[1].egress);
+        assert_eq!(specs[2].prog_name, "sing_ebpf_tc_isolated_return");
     }
 }

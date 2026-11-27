@@ -55,6 +55,7 @@ pub struct EbpfLocalConfig {
     pub exclude_uid: Vec<EbpfUidRange>,
     pub bypass_ports: Vec<EbpfPortRange>,
     pub bypass_cidrs: Vec<IpNetwork>,
+    pub bypass_exclude_cidrs: Vec<IpNetwork>,
     pub vpn_server_bypass: EbpfVpnServerBypassConfig,
 }
 
@@ -72,6 +73,7 @@ pub struct EbpfSharedConfig {
     pub exclude_mac_address: Vec<[u8; 6]>,
     pub bypass_ports: Vec<EbpfPortRange>,
     pub bypass_cidrs: Vec<IpNetwork>,
+    pub bypass_exclude_cidrs: Vec<IpNetwork>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,15 +124,18 @@ pub fn validate_iface_name(name: &str) -> io::Result<()> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use backend::SelfBypassHandle;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub use guard::AndroidEgressGuard;
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform_impl {
     use super::*;
     use crate::Platform;
     use backend::TcBackend;
-    use guard::{AndroidEgressGuard, VpnReadinessMonitor};
+    use guard::VpnReadinessMonitor;
     use netns::{DeliveryLink, NetNsWorker};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     pub struct EbpfRuntime {
         config: EbpfConfig,
@@ -139,25 +144,66 @@ mod platform_impl {
         delivery: Mutex<Option<DeliveryLink>>,
         attached: Mutex<Vec<backend::TcAttachment>>,
         guard: AndroidEgressGuard,
+        preserve_guard: AtomicBool,
         vpn_monitor: Mutex<VpnReadinessMonitor>,
         self_bypass: Arc<SelfBypassHandle>,
+    }
+
+    struct StartupCleanup<'a> {
+        backend: &'a TcBackend,
+        netns: &'a NetNsWorker,
+        guard: &'a AndroidEgressGuard,
+        delivery: Option<DeliveryLink>,
+        attached: Vec<backend::TcAttachment>,
+        preserve_guard: bool,
+        armed: bool,
+    }
+
+    impl Drop for StartupCleanup<'_> {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let _ = self.backend.disable();
+            if !self.preserve_guard {
+                self.guard.remove(true);
+            }
+            self.attached.clear();
+            if let Some(d) = self.delivery.take() {
+                let _ = self.netns.teardown_delivery(d);
+            }
+            let _ = self.netns.shutdown();
+        }
     }
 
     impl EbpfRuntime {
         pub fn start(
             config: EbpfConfig,
             platform: &dyn Platform,
+            excluded: &[String],
+            preserve_guard_on_error: bool,
         ) -> io::Result<(Self, EbpfSocketBundle)> {
             let netns = NetNsWorker::spawn()?;
-            let backend = TcBackend::load(&config, platform)?;
-            let bundle = netns.bind_listeners(config.local.ipv6 || config.shared.ipv6)?;
+            let backend = Arc::new(TcBackend::load(&config, platform)?);
+            let ipv6_enabled = config.local.ipv6 || config.shared.ipv6;
+            let guard = AndroidEgressGuard::new(config.tag.clone(), ipv6_enabled);
+            let mut cleanup = StartupCleanup {
+                backend: &backend,
+                netns: &netns,
+                guard: &guard,
+                delivery: None,
+                attached: Vec::new(),
+                preserve_guard: preserve_guard_on_error,
+                armed: true,
+            };
+
+            let bundle = netns.bind_listeners(ipv6_enabled)?;
             backend.set_listener_port(bundle.listener_port)?;
             backend.register_tcp_listener(false, &bundle.tcp_v4)?;
             if let Some(ref tcp6) = bundle.tcp_v6 {
                 backend.register_tcp_listener(true, tcp6)?;
             }
 
-            let backend = Arc::new(backend);
             let default_if = platform.default_interface();
             let local_if = config
                 .local
@@ -172,59 +218,55 @@ mod platform_impl {
             }
             reply_targets.extend(shared_ifs.iter().cloned());
 
-            let ipv6_enabled = config.local.ipv6 || config.shared.ipv6;
-            let prio = if config.tc_priority == 0 {
-                default_tc_priority()
-            } else {
-                config.tc_priority
-            };
+            let prio = tc_priority(&config);
             let delivery = netns.setup_isolated_delivery(ipv6_enabled, &reply_targets)?;
             let delivery_name = delivery.delivery_name.clone();
             let redirect_name = delivery.redirect_name.clone();
+            let redirect_ifindex = delivery.redirect_ifindex;
+            let delivery_mac = delivery.delivery_mac;
+            cleanup.delivery = Some(delivery);
+
             let backend_for_ns = Arc::clone(&backend);
             netns.run_in_priv_ns(move || {
                 backend_for_ns.attach_delivery_in_current_ns(&delivery_name, prio)
             })?;
 
-            backend.set_delivery_target(delivery.redirect_ifindex, delivery.delivery_mac)?;
+            backend.set_delivery_target(redirect_ifindex, delivery_mac)?;
             backend.enable()?;
 
-            let mut attached =
-                backend.attach_host_interfaces(local_if.as_deref(), &shared_ifs, prio)?;
-            attached.push(backend.attach_return_in_host_ns(&redirect_name, prio)?);
+            let specs = TcBackend::build_host_attach_specs(
+                local_if.as_deref(),
+                &shared_ifs,
+                Some(&redirect_name),
+                prio,
+            )?;
+            backend.reconcile_attachments(&mut cleanup.attached, &specs)?;
 
-            let guard = AndroidEgressGuard::new(config.tag.clone(), ipv6_enabled);
-            if config.local.enable
-                && let Err(err) = guard.sync(local_if.as_deref().unwrap_or(""), &config.local)
-            {
-                guard.remove(true);
-                drop(attached);
-                drop(delivery);
-                let _ = netns.shutdown();
-                return Err(err);
+            if config.local.enable {
+                guard.sync(local_if.as_deref().unwrap_or(""), &config.local)?;
             }
 
             let self_bypass = backend.self_bypass();
             let mut vpn_monitor = VpnReadinessMonitor::new(config.local.vpn_server_bypass.clone());
-            let mut excluded: Vec<String> = Vec::new();
-            if let Some(ref local) = local_if {
-                // Physical default interface is not excluded; tunnel names outside config are scanned.
-                let _ = local;
-            }
-            let _ = &mut excluded;
             if config.local.vpn_server_bypass.enable {
-                let ready = vpn_monitor.sample(&[]);
+                let ready = vpn_monitor.sample(excluded);
                 let _ = backend.set_vpn_ready(ready);
             }
+
+            cleanup.armed = false;
+            let delivery = cleanup.delivery.take();
+            let attached = std::mem::take(&mut cleanup.attached);
+            drop(cleanup);
 
             Ok((
                 EbpfRuntime {
                     config,
                     backend,
                     netns,
-                    delivery: Mutex::new(Some(delivery)),
+                    delivery: Mutex::new(delivery),
                     attached: Mutex::new(attached),
                     guard,
+                    preserve_guard: AtomicBool::new(false),
                     vpn_monitor: Mutex::new(vpn_monitor),
                     self_bypass,
                 },
@@ -232,9 +274,13 @@ mod platform_impl {
             ))
         }
 
-        pub fn self_bypass_hook(&self) -> Arc<dyn Fn(RawSocket) + Send + Sync> {
-            let handle = Arc::clone(&self.self_bypass);
-            Arc::new(move |raw| handle.register_socket(raw))
+        pub fn preserve_guard(&self) {
+            self.preserve_guard.store(true, Ordering::Release);
+        }
+
+        pub fn stop_preserving_guard(self) {
+            self.preserve_guard();
+            self.shutdown_inner();
         }
 
         pub fn bind_reply_udp(
@@ -276,23 +322,20 @@ mod platform_impl {
                 .then(|| default_if.as_ref().map(|i| i.name.as_ref().to_string()))
                 .flatten();
             let shared_ifs = collect_shared_interfaces(&self.config, default_if.as_ref());
-            let prio = if self.config.tc_priority == 0 {
-                default_tc_priority()
-            } else {
-                self.config.tc_priority
-            };
-            if let Ok(mut new_attached) =
-                self.backend
-                    .attach_host_interfaces(local_if.as_deref(), &shared_ifs, prio)
-            {
-                if let Some(ref d) = *concord_common::sync::lock(&self.delivery)
-                    && let Ok(ret) = self
-                        .backend
-                        .attach_return_in_host_ns(&d.redirect_name, prio)
-                {
-                    new_attached.push(ret);
+            let prio = tc_priority(&self.config);
+            let redirect_name = concord_common::sync::lock(&self.delivery)
+                .as_ref()
+                .map(|d| d.redirect_name.clone());
+            if let Ok(specs) = TcBackend::build_host_attach_specs(
+                local_if.as_deref(),
+                &shared_ifs,
+                redirect_name.as_deref(),
+                prio,
+            ) {
+                let mut attached = concord_common::sync::lock(&self.attached);
+                if let Err(err) = self.backend.reconcile_attachments(&mut attached, &specs) {
+                    tracing::warn!("eBPF TC attachment reconcile failed: {err}");
                 }
-                *concord_common::sync::lock(&self.attached) = new_attached;
             }
             if self.config.local.enable
                 && let Err(err) = self
@@ -312,6 +355,11 @@ mod platform_impl {
             self.backend.sweep_idle();
         }
 
+        pub fn self_bypass_hook(&self) -> Arc<dyn Fn(RawSocket) + Send + Sync> {
+            let handle = Arc::clone(&self.self_bypass);
+            Arc::new(move |raw| handle.register_socket(raw))
+        }
+
         pub fn stop(self) {
             self.shutdown_inner();
         }
@@ -323,7 +371,9 @@ mod platform_impl {
             if let Some(d) = delivery {
                 let _ = self.netns.teardown_delivery(d);
             }
-            self.guard.remove(false);
+            if !self.preserve_guard.load(Ordering::Acquire) {
+                self.guard.remove(false);
+            }
             let _ = self.netns.shutdown();
         }
     }
@@ -334,8 +384,14 @@ mod platform_impl {
         }
     }
 
-    fn default_tc_priority() -> u16 {
-        if cfg!(target_os = "android") { 2 } else { 1 }
+    fn tc_priority(config: &EbpfConfig) -> u16 {
+        if config.tc_priority != 0 {
+            config.tc_priority
+        } else if cfg!(target_os = "android") {
+            2
+        } else {
+            1
+        }
     }
 
     fn collect_shared_interfaces(
@@ -364,12 +420,28 @@ mod fallback_impl {
     use super::*;
     use crate::Platform;
 
+    pub struct AndroidEgressGuard;
+
+    impl AndroidEgressGuard {
+        pub fn new(_tag: String, _ipv6: bool) -> Self {
+            Self
+        }
+
+        pub fn sync(&self, _local_iface: &str, _local: &EbpfLocalConfig) -> io::Result<()> {
+            Ok(())
+        }
+
+        pub fn remove(&self, _stale: bool) {}
+    }
+
     pub struct EbpfRuntime;
 
     impl EbpfRuntime {
         pub fn start(
             _config: EbpfConfig,
             _platform: &dyn Platform,
+            _excluded: &[String],
+            _preserve_guard_on_error: bool,
         ) -> io::Result<(Self, EbpfSocketBundle)> {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -380,6 +452,10 @@ mod fallback_impl {
         pub fn self_bypass_hook(&self) -> Arc<dyn Fn(RawSocket) + Send + Sync> {
             Arc::new(|_| {})
         }
+
+        pub fn preserve_guard(&self) {}
+
+        pub fn stop_preserving_guard(self) {}
 
         pub fn bind_reply_udp(
             &self,
@@ -404,4 +480,4 @@ mod fallback_impl {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-pub use fallback_impl::EbpfRuntime;
+pub use fallback_impl::{AndroidEgressGuard, EbpfRuntime};

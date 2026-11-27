@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use concord_common::sync::lock;
 use concord_common::{Address, FlowHandler, InboundInfo, InboundKind, Tasks};
 use concord_platform::Platform;
-use concord_platform::ebpf::{EbpfConfig, EbpfRuntime};
+use concord_platform::ebpf::{AndroidEgressGuard, EbpfConfig, EbpfRuntime};
 use socket2::Socket;
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::task::JoinHandle;
@@ -26,13 +26,20 @@ struct RunningEbpf {
 }
 
 impl RunningEbpf {
-    async fn stop(self) {
+    async fn stop(self, preserve_guard: bool) {
         self.cancel.cancel();
         for task in self.tasks {
             let _ = task.await;
         }
+        if preserve_guard {
+            self.runtime.preserve_guard();
+        }
         if let Ok(rt) = Arc::try_unwrap(self.runtime) {
-            rt.stop();
+            if preserve_guard {
+                rt.stop_preserving_guard();
+            } else {
+                rt.stop();
+            }
         }
     }
 }
@@ -75,6 +82,7 @@ pub struct EbpfListener {
     shared: Arc<Shared>,
     running: tokio::sync::Mutex<Option<RunningEbpf>>,
     active_runtime: Mutex<Option<Arc<EbpfRuntime>>>,
+    fallback_guard: Mutex<Option<(String, AndroidEgressGuard)>>,
 }
 
 impl EbpfListener {
@@ -83,6 +91,7 @@ impl EbpfListener {
             shared: Arc::new(Shared::new(Policy::from_spec(&ListenSpec::default()))),
             running: tokio::sync::Mutex::new(None),
             active_runtime: Mutex::new(None),
+            fallback_guard: Mutex::new(None),
         }
     }
 
@@ -92,6 +101,7 @@ impl EbpfListener {
         spec: &ListenSpec,
         handler: Arc<dyn FlowHandler>,
         platform: &Arc<dyn Platform>,
+        excluded: &[String],
         tasks: &Tasks,
     ) -> io::Result<Option<Arc<EbpfRuntime>>> {
         self.shared.update(handler, Policy::from_spec(spec));
@@ -100,7 +110,10 @@ impl EbpfListener {
         if !config.enable {
             if let Some(old) = slot.take() {
                 *lock(&self.active_runtime) = None;
-                old.stop().await;
+                old.stop(false).await;
+            }
+            if let Some((_, guard)) = lock(&self.fallback_guard).take() {
+                guard.remove(false);
             }
             return Ok(None);
         }
@@ -111,15 +124,65 @@ impl EbpfListener {
             return Ok(Some(Arc::clone(&current.runtime)));
         }
 
+        let preserve_guard = config.local.enable
+            && (slot.as_ref().is_some_and(|old| old.config.local.enable)
+                || lock(&self.fallback_guard).is_some());
+        let old_tag = slot.as_ref().map(|old| old.config.tag.clone());
         if let Some(old) = slot.take() {
             *lock(&self.active_runtime) = None;
-            old.stop().await;
+            old.stop(preserve_guard).await;
         }
 
-        let (runtime, bundle) = EbpfRuntime::start(config.clone(), platform.as_ref())?;
+        let started =
+            EbpfRuntime::start(config.clone(), platform.as_ref(), excluded, preserve_guard);
+        let (runtime, bundle) = match started {
+            Ok(ok) => ok,
+            Err(err) => {
+                self.enforce_fail_closed_guard(config, platform.as_ref(), old_tag.as_deref());
+                return Err(err);
+            }
+        };
+
         let runtime = Arc::new(runtime);
-        let transparent: Arc<dyn Transparent> = Arc::new(EbpfTransparent {
+        let cancel = CancellationToken::new();
+        let handles = match self.spawn_listeners(config, &runtime, bundle, &cancel, tasks) {
+            Ok(handles) => handles,
+            Err(err) => {
+                if config.local.enable {
+                    runtime.preserve_guard();
+                }
+                drop(runtime);
+                self.enforce_fail_closed_guard(config, platform.as_ref(), old_tag.as_deref());
+                return Err(err);
+            }
+        };
+
+        if let Some((prev_tag, prev_guard)) = lock(&self.fallback_guard).take()
+            && prev_tag != config.tag
+        {
+            prev_guard.remove(false);
+        }
+
+        *lock(&self.active_runtime) = Some(Arc::clone(&runtime));
+        *slot = Some(RunningEbpf {
+            config: config.clone(),
             runtime: Arc::clone(&runtime),
+            cancel,
+            tasks: handles,
+        });
+        Ok(Some(runtime))
+    }
+
+    fn spawn_listeners(
+        &self,
+        config: &EbpfConfig,
+        runtime: &Arc<EbpfRuntime>,
+        bundle: concord_platform::ebpf::EbpfSocketBundle,
+        cancel: &CancellationToken,
+        tasks: &Tasks,
+    ) -> io::Result<Vec<JoinHandle<()>>> {
+        let transparent: Arc<dyn Transparent> = Arc::new(EbpfTransparent {
+            runtime: Arc::clone(runtime),
         });
         let ctx = Arc::new(ListenCtx {
             shared: Arc::clone(&self.shared),
@@ -130,14 +193,13 @@ impl EbpfListener {
             }),
             assoc: Arc::new(Associations::default()),
         });
-        let cancel = CancellationToken::new();
         let mut handles = Vec::new();
 
         for std_tcp in [Some(bundle.tcp_v4), bundle.tcp_v6].into_iter().flatten() {
             let listener = TcpListener::from_std(std_tcp)?;
             let local = listener.local_addr()?;
             let accept_ctx = Arc::clone(&ctx);
-            let accept_rt = Arc::clone(&runtime);
+            let accept_rt = Arc::clone(runtime);
             let child_tasks = tasks.clone();
             handles.push(tasks.spawn(accept_loop(
                 listener,
@@ -158,21 +220,51 @@ impl EbpfListener {
                 tasks.clone(),
             )));
         }
+        Ok(handles)
+    }
 
-        *lock(&self.active_runtime) = Some(Arc::clone(&runtime));
-        *slot = Some(RunningEbpf {
-            config: config.clone(),
-            runtime: Arc::clone(&runtime),
-            cancel,
-            tasks: handles,
-        });
-        Ok(Some(runtime))
+    fn enforce_fail_closed_guard(
+        &self,
+        config: &EbpfConfig,
+        platform: &dyn Platform,
+        old_tag: Option<&str>,
+    ) {
+        if !config.local.enable {
+            if let Some((_, guard)) = lock(&self.fallback_guard).take() {
+                guard.remove(false);
+            }
+            return;
+        }
+        let ipv6 = config.local.ipv6 || config.shared.ipv6;
+        let guard = AndroidEgressGuard::new(config.tag.clone(), ipv6);
+        let local_iface = platform
+            .default_interface()
+            .map(|i| i.name.as_ref().to_string())
+            .unwrap_or_default();
+        if let Err(err) = guard.sync(&local_iface, &config.local) {
+            tracing::warn!("eBPF fail-closed fallback guard sync failed: {err}");
+        }
+        let mut slot = lock(&self.fallback_guard);
+        if let Some((prev_tag, prev_guard)) = slot.take()
+            && prev_tag != config.tag
+        {
+            prev_guard.remove(false);
+        }
+        if let Some(prev) = old_tag
+            && prev != config.tag
+        {
+            AndroidEgressGuard::new(prev.to_string(), ipv6).remove(true);
+        }
+        *slot = Some((config.tag.clone(), guard));
     }
 
     pub async fn stop(&self) {
         if let Some(old) = self.running.lock().await.take() {
             *lock(&self.active_runtime) = None;
-            old.stop().await;
+            old.stop(false).await;
+        }
+        if let Some((_, guard)) = lock(&self.fallback_guard).take() {
+            guard.remove(false);
         }
     }
 

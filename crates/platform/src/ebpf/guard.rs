@@ -14,7 +14,7 @@ const ANDROID_USER_RANGE: u32 = 100_000;
 const ANDROID_FIRST_APP_UID: u32 = 10_000;
 const ANDROID_EXPLICIT_NET_MARK: &str = "0x10000/0x10000";
 
-const IPV4_UNROUTED: &[&str] = &[
+pub(super) const IPV4_UNROUTED: &[&str] = &[
     "10.0.0.0/8",
     "100.64.0.0/10",
     "127.0.0.0/8",
@@ -25,7 +25,7 @@ const IPV4_UNROUTED: &[&str] = &[
     "255.255.255.255/32",
 ];
 
-const IPV6_UNROUTED: &[&str] = &["::1/128", "fc00::/7", "fe80::/10", "ff00::/8"];
+pub(super) const IPV6_UNROUTED: &[&str] = &["::1/128", "fc00::/7", "fe80::/10", "ff00::/8"];
 
 struct GuardState {
     applied: String,
@@ -286,12 +286,7 @@ impl VpnReadinessMonitor {
             }
             let (rx, tx) = read_sysfs_packets(&name);
             let prev = self.prev_packets.get(&name).copied();
-            let active = match prev {
-                Some((prx, ptx, was_ready)) => {
-                    was_ready || (rx > prx && tx > ptx) || (lower.starts_with("ipsec") && tx > 0)
-                }
-                None => lower.starts_with("ipsec") && tx > 0,
-            };
+            let active = monitor_packet_progress(prev, rx, tx, lower.starts_with("ipsec"));
             self.prev_packets.insert(name.clone(), (rx, tx, active));
             seen.push(name);
             if active {
@@ -313,6 +308,18 @@ impl VpnReadinessMonitor {
             .vpn_interface_address
             .iter()
             .any(|cidr| cidr.contains(ip))
+    }
+}
+
+fn monitor_packet_progress(
+    prev: Option<(u64, u64, bool)>,
+    rx: u64,
+    tx: u64,
+    is_ipsec: bool,
+) -> bool {
+    match prev {
+        Some((prx, ptx, was_ready)) => was_ready || (rx > prx && tx > ptx) || (is_ipsec && tx > 0),
+        None => is_ipsec && tx > 0,
     }
 }
 
@@ -384,5 +391,23 @@ mod tests {
         let rules = guard.build_rules("rmnet_data0", IPV6_UNROUTED, &[(10000, 99999)], &local);
         assert!(rules.contains("-m owner --uid-owner 10000-10500 -j REJECT"));
         assert!(!rules.contains("10000-99999 -j REJECT"));
+    }
+
+    #[test]
+    fn vpn_readiness_monitor_tracks_traffic_and_address_filter() {
+        assert!(!monitor_packet_progress(None, 0, 0, false));
+        assert!(monitor_packet_progress(None, 0, 1, true));
+        assert!(monitor_packet_progress(Some((5, 5, false)), 6, 6, false));
+        assert!(monitor_packet_progress(Some((6, 6, true)), 6, 6, false));
+
+        let monitor = VpnReadinessMonitor::new(EbpfVpnServerBypassConfig {
+            enable: true,
+            vpn_interface_address: vec!["10.66.0.0/16".parse().unwrap()],
+            ports: Vec::new(),
+            cidrs: Vec::new(),
+        });
+        assert!(!monitor.addr_eligible("192.168.1.2".parse().unwrap()));
+        assert!(monitor.addr_eligible("10.66.0.2".parse().unwrap()));
+        assert!(!monitor.addr_eligible("127.0.0.1".parse().unwrap()));
     }
 }

@@ -48,6 +48,7 @@ pub(crate) fn to_platform_config(src: &cfg::EbpfConfig) -> EbpfConfig {
                 .collect(),
             bypass_ports: map_ports(&src.local.bypass_ports),
             bypass_cidrs: map_cidrs(&src.local.bypass_cidrs),
+            bypass_exclude_cidrs: map_cidrs(&src.local.bypass_exclude_cidrs),
             vpn_server_bypass: EbpfVpnServerBypassConfig {
                 enable: src.local.vpn_server_bypass.enable,
                 vpn_interface_address: map_cidrs(
@@ -70,6 +71,7 @@ pub(crate) fn to_platform_config(src: &cfg::EbpfConfig) -> EbpfConfig {
             exclude_mac_address: src.shared.exclude_mac_address.clone(),
             bypass_ports: map_ports(&src.shared.bypass_ports),
             bypass_cidrs: map_cidrs(&src.shared.bypass_cidrs),
+            bypass_exclude_cidrs: map_cidrs(&src.shared.bypass_exclude_cidrs),
         },
     }
 }
@@ -104,6 +106,7 @@ impl Engine {
         let cfg = to_platform_config(&applied.ebpf);
         let spec = listen_spec(&applied.general);
         let handler = Arc::new(self.shared.tunnel.clone());
+        let excluded = self.ebpf_excluded_interfaces();
         match self
             .ebpf
             .reconcile(
@@ -111,6 +114,7 @@ impl Engine {
                 &spec,
                 handler,
                 &self.shared.platform,
+                &excluded,
                 &self.shared.proxy_tasks.tasks(),
             )
             .await

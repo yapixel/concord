@@ -44,6 +44,7 @@ pub struct EbpfLocalConfig {
     pub exclude_uid: Vec<EbpfUidRange>,
     pub bypass_ports: Vec<EbpfPortRange>,
     pub bypass_cidrs: Vec<IpCidr>,
+    pub bypass_exclude_cidrs: Vec<IpCidr>,
     pub vpn_server_bypass: EbpfVpnServerBypassConfig,
 }
 
@@ -61,6 +62,7 @@ pub struct EbpfSharedConfig {
     pub exclude_mac_address: Vec<[u8; 6]>,
     pub bypass_ports: Vec<EbpfPortRange>,
     pub bypass_cidrs: Vec<IpCidr>,
+    pub bypass_exclude_cidrs: Vec<IpCidr>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -153,15 +155,8 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
         &["bypass-port", "bypass_port"],
         &["bypass-port-range", "bypass_port_range"],
     )?;
-    let bypass_cidrs = parse_cidr_list(
-        map,
-        &[
-            "bypass-cidr",
-            "bypass-cidrs",
-            "bypass_cidr",
-            "bypass-exclude",
-        ],
-    )?;
+    let bypass_cidrs = parse_cidr_list(map, &["bypass-cidr", "bypass-cidrs", "bypass_cidr"])?;
+    let bypass_exclude_cidrs = parse_cidr_list(map, &["bypass-exclude", "bypass_exclude"])?;
 
     let vpn_map = sub_map_any(map, &["vpn-server-bypass", "vpn_server_bypass"])?;
     let vpn_server_bypass = parse_vpn_bypass(&vpn_map)?;
@@ -176,6 +171,7 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
         exclude_uid,
         bypass_ports,
         bypass_cidrs,
+        bypass_exclude_cidrs,
         vpn_server_bypass,
     })
 }
@@ -226,15 +222,8 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
         &["bypass-port", "bypass_port"],
         &["bypass-port-range", "bypass_port_range"],
     )?;
-    let bypass_cidrs = parse_cidr_list(
-        map,
-        &[
-            "bypass-cidr",
-            "bypass-cidrs",
-            "bypass_cidr",
-            "bypass-exclude",
-        ],
-    )?;
+    let bypass_cidrs = parse_cidr_list(map, &["bypass-cidr", "bypass-cidrs", "bypass_cidr"])?;
+    let bypass_exclude_cidrs = parse_cidr_list(map, &["bypass-exclude", "bypass_exclude"])?;
 
     Ok(EbpfSharedConfig {
         enable,
@@ -249,6 +238,7 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
         exclude_mac_address,
         bypass_ports,
         bypass_cidrs,
+        bypass_exclude_cidrs,
     })
 }
 
@@ -547,5 +537,38 @@ rules:
         assert_eq!(loaded.ebpf.local.vpn_server_bypass.ports.len(), 2);
         assert!(loaded.ebpf.shared.enable);
         assert_eq!(loaded.ebpf.shared.interfaces, vec!["wlan0"]);
+    }
+
+    #[test]
+    fn bypass_exclude_parses_into_force_intercept_not_bypass_cidrs() {
+        let map: Map = serde_json::from_value(json!({
+            "enable": true,
+            "local": {
+                "enable": true,
+                "bypass-cidr": ["10.0.0.0/8"],
+                "bypass-exclude": ["10.88.0.0/16"]
+            },
+            "shared": {
+                "enable": true,
+                "bypass-private-address": false,
+                "bypass-cidr": ["192.168.0.0/16"],
+                "bypass-exclude": ["192.168.50.1/32"]
+            }
+        }))
+        .unwrap();
+        let cfg = EbpfConfig::from_map(&map).unwrap();
+        assert_eq!(cfg.local.bypass_cidrs.len(), 1);
+        assert_eq!(cfg.local.bypass_exclude_cidrs.len(), 1);
+        assert_eq!(
+            cfg.local.bypass_exclude_cidrs[0].to_string(),
+            "10.88.0.0/16"
+        );
+        assert_eq!(cfg.shared.bypass_cidrs.len(), 1);
+        assert_eq!(cfg.shared.bypass_exclude_cidrs.len(), 1);
+        assert_eq!(
+            cfg.shared.bypass_exclude_cidrs[0].to_string(),
+            "192.168.50.1/32"
+        );
+        assert!(!cfg.shared.bypass_private_address);
     }
 }
