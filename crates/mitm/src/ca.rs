@@ -196,17 +196,17 @@ impl Ca {
 
     fn leaf(&self, host: &str) -> Result<Arc<Leaf>, CaError> {
         let host = host.to_ascii_lowercase();
-        let mut cache = lock(&self.leaves);
         let now = OffsetDateTime::now_utc();
-        if let Some(leaf) = cache.get(&host, now) {
+        if let Some(leaf) = lock(&self.leaves).get(&host, now) {
             return Ok(leaf);
         }
+        // Signed outside the lock so other handshakes, cache hits included, do not wait on it.
         let leaf = Arc::new(self.issue(&host, now)?);
         let size = match self.cache_size.load(Ordering::Relaxed) {
             0 => crate::limits::DEFAULT_CERTIFICATE_CACHE as usize,
             size => size,
         };
-        cache.insert(host, leaf.clone(), size);
+        lock(&self.leaves).insert(host, leaf.clone(), size);
         Ok(leaf)
     }
 
