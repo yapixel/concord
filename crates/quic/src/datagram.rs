@@ -1,31 +1,23 @@
 use std::sync::Arc;
 
 use quinn_proto::ConnectError;
-use quinn_proto::Side;
+use quinn_proto::coding::Codec;
 use quinn_proto::crypto::{ClientConfig, Session};
 use quinn_proto::transport_parameters::TransportParameters;
+use quinn_proto::{Side, VarInt};
 
 const MAX_DATAGRAM_FRAME_SIZE: u64 = 0x20;
 
 fn read_varint(input: &[u8]) -> Option<(u64, &[u8])> {
-    let first = *input.first()?;
-    let len = 1usize << (first >> 6);
-    let (head, rest) = input.split_at_checked(len)?;
-    let value = head.iter().enumerate().fold(0u64, |acc, (i, byte)| {
-        let byte = if i == 0 { byte & 0x3f } else { *byte };
-        (acc << 8) | u64::from(byte)
-    });
-    Some((value, rest))
+    let mut rest = input;
+    let value = VarInt::decode(&mut rest).ok()?;
+    Some((value.into_inner(), rest))
 }
 
+/// Every value written here was read as a varint or is a datagram size, so it fits.
 fn write_varint(out: &mut Vec<u8>, value: u64) {
-    match value {
-        0..=63 => out.push(value as u8),
-        64..=16_383 => out.extend_from_slice(&(value as u16 | 0x4000).to_be_bytes()),
-        16_384..=1_073_741_823 => {
-            out.extend_from_slice(&(value as u32 | 0x8000_0000).to_be_bytes())
-        }
-        _ => out.extend_from_slice(&(value | 0xc000_0000_0000_0000).to_be_bytes()),
+    if let Ok(value) = VarInt::from_u64(value) {
+        value.encode(out);
     }
 }
 
