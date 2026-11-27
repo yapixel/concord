@@ -6,6 +6,8 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::stream::RealityStream;
 
+const SPIDER_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How a client whose peer turned out to be the cover site browses it.
 #[derive(Clone)]
 pub(crate) struct Browser {
@@ -30,7 +32,13 @@ impl Browser {
 async fn browse(browser: &Browser, stream: RealityStream, host: String) -> Option<()> {
     let user_agent = browser.user_agent;
     let stream: BoxStream = Box::new(stream);
-    let (sender, connection) = h2::client::handshake(stream).await.ok()?;
+    // A cover site that stalls would otherwise hold this task and its socket for good.
+    let deadline = tokio::time::Instant::now() + SPIDER_TIMEOUT;
+    let handshake = h2::client::handshake(stream);
+    let (sender, connection) = tokio::time::timeout_at(deadline, handshake)
+        .await
+        .ok()?
+        .ok()?;
     let _driver = AbortOnDropHandle::new(h2_driver(&browser.tasks, connection));
     let padding = "0".repeat(rand::random_range(30..62usize));
     let request = http::Request::builder()
@@ -41,9 +49,12 @@ async fn browse(browser: &Browser, stream: RealityStream, host: String) -> Optio
         .header("accept-encoding", "gzip")
         .body(())
         .ok()?;
-    let mut ready = sender.ready().await.ok()?;
+    let mut ready = tokio::time::timeout_at(deadline, sender.ready())
+        .await
+        .ok()?
+        .ok()?;
     let (response, _) = ready.send_request(request, true).ok()?;
-    let _ = response.await;
+    let _ = tokio::time::timeout_at(deadline, response).await;
     tokio::time::sleep(Duration::from_secs(rand::random_range(5..15u64))).await;
     Some(())
 }
