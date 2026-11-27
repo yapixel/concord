@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use md5::{Digest, Md5};
 use rand::Rng;
 
+use super::frame::MAX_FRAME;
+
 pub(super) const DEFAULT_SCHEME: &str = "stop=8\n0=30-30\n1=100-400\n2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000\n3=9-9,500-1000\n4=500-1000\n5=500-1000\n6=500-1000\n7=500-1000";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,10 +33,10 @@ impl Padding {
         if rules.is_empty() {
             return None;
         }
-        let stop = rules.get("stop")?.parse::<i64>().ok()?;
+        let stop = rules.get("stop")?.parse::<u32>().ok()?;
         Some(Padding {
             md5: hex::encode(Md5::digest(raw)),
-            stop: stop as u32,
+            stop,
             rules,
         })
     }
@@ -75,7 +77,9 @@ impl Padding {
             } else {
                 rand::rng().random_range(low..high)
             };
-            out.push(Size::Bytes(size as usize));
+            // The server sends this scheme: past one frame, framing desyncs or alloc aborts.
+            let size = usize::try_from(size).unwrap_or(MAX_FRAME).min(MAX_FRAME);
+            out.push(Size::Bytes(size));
         }
         out
     }
@@ -107,7 +111,14 @@ mod tests {
         assert!(Padding::parse(b"").is_none());
         assert!(Padding::parse(b"0=1-2").is_none());
         assert!(Padding::parse(b"stop=x").is_none());
+        assert!(Padding::parse(b"stop=-1").is_none());
         let swapped = Padding::parse(b"stop=2\n1=9-3\n").unwrap();
         assert!(matches!(swapped.sizes(1).first(), Some(Size::Bytes(3..=8))));
+    }
+
+    #[test]
+    fn a_server_scheme_cannot_size_a_record_past_one_frame() {
+        let padding = Padding::parse(b"stop=2\n1=4000000000-4000000000\n").unwrap();
+        assert_eq!(padding.sizes(1), vec![Size::Bytes(MAX_FRAME)]);
     }
 }
