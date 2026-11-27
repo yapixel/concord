@@ -162,6 +162,13 @@ impl EbpfListener {
         {
             prev_guard.remove(false);
         }
+        if preserve_guard
+            && let Some(prev) = old_tag
+            && prev != config.tag
+        {
+            let ipv6 = config.local.ipv6 || config.shared.ipv6;
+            AndroidEgressGuard::new(prev, ipv6).remove(true);
+        }
 
         *lock(&self.active_runtime) = Some(Arc::clone(&runtime));
         *slot = Some(RunningEbpf {
@@ -241,8 +248,15 @@ impl EbpfListener {
             .default_interface()
             .map(|i| i.name.as_ref().to_string())
             .unwrap_or_default();
-        if let Err(err) = guard.sync(&local_iface, &config.local) {
-            tracing::warn!("eBPF fail-closed fallback guard sync failed: {err}");
+        let synced = match guard.sync(&local_iface, &config.local) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!("eBPF fail-closed fallback guard sync failed: {err}");
+                false
+            }
+        };
+        if !synced {
+            return;
         }
         let mut slot = lock(&self.fallback_guard);
         if let Some((prev_tag, prev_guard)) = slot.take()

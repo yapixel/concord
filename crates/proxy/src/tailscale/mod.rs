@@ -173,30 +173,7 @@ impl Outbound for Tailscale {
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        let target = match dst {
-            Address::Socket(sa) => *sa,
-            Address::Domain(host, port) => {
-                let ip = if let Some(ip) = self
-                    .shared
-                    .magic_dns
-                    .lookup(host)
-                    .and_then(|ips| pick_ip(&ips, self.shared.egress.version()))
-                {
-                    ip
-                } else {
-                    let found = cx
-                        .env
-                        .resolver
-                        .lookup(host, self.shared.egress.version(), cx.initiator)
-                        .await?;
-                    let combined: Vec<IpAddr> = found.v4.into_iter().chain(found.v6).collect();
-                    pick_ip(&combined, self.shared.egress.version()).ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::AddrNotAvailable, "no matching IP")
-                    })?
-                };
-                SocketAddr::new(ip, *port)
-            }
-        };
+        let target = self.resolve_target(cx, dst).await?;
         if self.should_bypass_exit_node_for_lan(target.ip()) {
             let direct = DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
             let stream = dial_tcp(
@@ -239,20 +216,22 @@ impl Outbound for Tailscale {
                 self.shared.magic_dns.clone(),
             )));
         }
-        if let Address::Socket(sa) = hint
-            && self.should_bypass_exit_node_for_lan(sa.ip())
-        {
-            let direct = DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
-            let session = DirectPacketSession::associate(
-                &direct,
-                hint,
-                self.shared.egress.version(),
-                &self.shared.egress.sock_opts(cx.env),
-                None,
-                &self.shared.tasks,
-            )
-            .await?;
-            return Ok(Arc::new(session));
+        if !self.shared.opts.exit_node.is_empty() && self.shared.opts.exit_node_allow_lan_access {
+            let target = self.resolve_target(cx, hint).await?;
+            if self.should_bypass_exit_node_for_lan(target.ip()) {
+                let direct =
+                    DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
+                let session = DirectPacketSession::associate(
+                    &direct,
+                    &Address::Socket(target),
+                    self.shared.egress.version(),
+                    &self.shared.egress.sock_opts(cx.env),
+                    None,
+                    &self.shared.tasks,
+                )
+                .await?;
+                return Ok(Arc::new(session));
+            }
         }
         let Some(rt) = self.shared.runtime.load_full().as_ref().clone() else {
             return Err(io::Error::new(
@@ -272,9 +251,40 @@ impl Outbound for Tailscale {
             },
         )))
     }
+
+    fn multi_destination_udp(&self) -> bool {
+        false
+    }
 }
 
 impl Tailscale {
+    async fn resolve_target(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<SocketAddr> {
+        match dst {
+            Address::Socket(sa) => Ok(*sa),
+            Address::Domain(host, port) => {
+                let ip = if let Some(ip) = self
+                    .shared
+                    .magic_dns
+                    .lookup(host)
+                    .and_then(|ips| pick_ip(&ips, self.shared.egress.version()))
+                {
+                    ip
+                } else {
+                    let found = cx
+                        .env
+                        .resolver
+                        .lookup(host, self.shared.egress.version(), cx.initiator)
+                        .await?;
+                    let combined: Vec<IpAddr> = found.v4.into_iter().chain(found.v6).collect();
+                    pick_ip(&combined, self.shared.egress.version()).ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::AddrNotAvailable, "no matching IP")
+                    })?
+                };
+                Ok(SocketAddr::new(ip, *port))
+            }
+        }
+    }
+
     fn should_bypass_exit_node_for_lan(&self, ip: IpAddr) -> bool {
         should_bypass_exit_node_for_lan(
             !self.shared.opts.exit_node.is_empty(),
@@ -735,6 +745,7 @@ mod tests {
         let stop = shared.stop.clone();
         let weak = Arc::downgrade(&shared);
         let ts = Tailscale { shared };
+        assert!(!ts.multi_destination_udp());
         assert!(!stop.is_cancelled());
         drop(ts);
         assert!(stop.is_cancelled());
