@@ -31,7 +31,7 @@ pub(crate) fn parse_android_wifi_status(output: &str) -> Option<String> {
     None
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_iw_link(output: &str) -> Option<String> {
     for line in output.lines() {
         let trimmed = line.trim();
