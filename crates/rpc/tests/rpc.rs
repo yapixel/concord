@@ -511,6 +511,24 @@ async fn a_panic_in_an_inline_method_is_an_internal_error_and_the_connection_liv
 }
 
 #[tokio::test]
+async fn a_second_request_with_an_id_in_flight_is_refused() {
+    let (mut client, mock, _) = ready(Mock::default()).await;
+    let first = client.request("config.apply", named("1")).await;
+    settle().await;
+    client
+        .send(
+            json!({"jsonrpc": "2.0", "id": first, "method": "config.apply", "params": named("2")}),
+        )
+        .await;
+    let refused = client.response(first).await;
+    assert_eq!(refused["error"]["code"], -32600, "{refused}");
+    mock.release.notify_one();
+    let done = client.response(first).await;
+    assert!(done["result"].is_object(), "{done}");
+    assert_eq!(mock.seen(), ["start apply 1", "end apply 1"]);
+}
+
+#[tokio::test]
 async fn serial_methods_run_one_at_a_time_in_arrival_order() {
     let (mut client, mock, _) = ready(Mock::default()).await;
     let first = client.request("config.apply", named("1")).await;
