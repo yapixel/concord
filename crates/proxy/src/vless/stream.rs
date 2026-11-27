@@ -531,6 +531,9 @@ impl<R: VisionRead> AsyncRead for VisionReader<R> {
                 let mut sub = ReadBuf::new(out.initialize_unfilled_to(limit));
                 ready!(Pin::new(&mut this.io).poll_read(cx, &mut sub))?;
                 let n = sub.filled().len();
+                if n == 0 {
+                    return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                }
                 lock(&this.filter).run(sub.filled());
                 out.advance(n);
                 this.remaining_content -= n;
@@ -543,7 +546,7 @@ impl<R: VisionRead> AsyncRead for VisionReader<R> {
                 ready!(Pin::new(&mut this.io).poll_read(cx, &mut read))?;
                 let n = read.filled().len();
                 if n == 0 {
-                    return Poll::Ready(Ok(()));
+                    return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }
                 this.remaining_padding -= n;
                 continue;
