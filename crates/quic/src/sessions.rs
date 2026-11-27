@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 
 const QUEUE: usize = 64;
 const DEFRAG_TTL: Duration = Duration::from_secs(10);
+const MAX_PENDING: usize = 4096;
 
 /// `addr` counts only on the first piece of a datagram.
 pub struct Fragment<A> {
@@ -64,6 +65,16 @@ impl<A> Defrag<A> {
             addr: None,
             touched: now,
         };
+        if self.pending.len() >= MAX_PENDING && !self.pending.contains_key(&part.packet) {
+            let oldest = self
+                .pending
+                .iter()
+                .min_by_key(|(_, entry)| entry.touched)
+                .map(|(packet, _)| *packet);
+            if let Some(packet) = oldest {
+                self.pending.remove(&packet);
+            }
+        }
         let entry = self.pending.entry(part.packet).or_insert_with(fresh);
         if entry.pieces.len() != total || now.duration_since(entry.touched) > DEFRAG_TTL {
             *entry = fresh();
@@ -197,6 +208,19 @@ mod tests {
         let mut defrag = Defrag::default();
         assert!(defrag.feed(piece(0, 2, Some("a"), b"")).is_none());
         assert!(defrag.feed(piece(1, 2, None, b"")).is_none());
+    }
+
+    #[test]
+    fn a_peer_cannot_hold_more_than_max_pending_partial_datagrams() {
+        let mut defrag = Defrag::default();
+        for packet in 0..u16::try_from(MAX_PENDING + 10).unwrap() {
+            let part = Fragment {
+                packet,
+                ..piece(0, 255, Some("a"), b"x")
+            };
+            assert!(defrag.feed(part).is_none());
+        }
+        assert_eq!(defrag.pending.len(), MAX_PENDING);
     }
 
     #[tokio::test]
