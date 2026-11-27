@@ -118,6 +118,16 @@ impl IdentityKeys {
     pub(crate) fn _machine_public_str(&self) -> String {
         format_prefixed_key(&curve25519_public(&self.machine_priv), MKEY_PREFIX)
     }
+
+    #[cfg(test)]
+    pub(crate) fn dummy_for_test() -> Self {
+        IdentityKeys {
+            machine_priv: [1u8; 32],
+            node_priv: [2u8; 32],
+            disco_priv: [3u8; 32],
+            state_path: None,
+        }
+    }
 }
 
 pub(crate) fn os_name() -> &'static str {

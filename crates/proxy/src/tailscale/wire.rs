@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use ipnetwork::IpNetwork;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -346,6 +346,89 @@ fn is_tailscale_address_cidr(net: &IpNetwork) -> bool {
     }
 }
 
+pub(crate) fn should_bypass_exit_node_for_lan(
+    has_exit_node: bool,
+    allow_lan_access: bool,
+    ip: IpAddr,
+    accepted_routes: &[IpNetwork],
+) -> bool {
+    if !has_exit_node || !allow_lan_access || !is_lan_ip(ip) {
+        return false;
+    }
+    !accepted_routes.iter().any(|net| net.contains(ip))
+}
+
+pub(crate) fn pick_ip(ips: &[IpAddr], pref: concord_common::IpVersion) -> Option<IpAddr> {
+    match pref {
+        concord_common::IpVersion::Ipv4 => ips.iter().copied().find(IpAddr::is_ipv4),
+        concord_common::IpVersion::Ipv6 => ips.iter().copied().find(IpAddr::is_ipv6),
+        concord_common::IpVersion::Ipv4Prefer | concord_common::IpVersion::Dual => ips
+            .iter()
+            .copied()
+            .find(IpAddr::is_ipv4)
+            .or_else(|| ips.first().copied()),
+        concord_common::IpVersion::Ipv6Prefer => ips
+            .iter()
+            .copied()
+            .find(IpAddr::is_ipv6)
+            .or_else(|| ips.first().copied()),
+    }
+}
+
+pub(crate) fn apply_peer_updates(
+    peers: &mut HashMap<u64, NodeMsg>,
+    full: Vec<NodeMsg>,
+    changed: Vec<NodeMsg>,
+    removed: Vec<u64>,
+    patches: Vec<PeerChangeMsg>,
+) {
+    if !full.is_empty() {
+        peers.clear();
+        for p in full {
+            peers.insert(p.id, p);
+        }
+        return;
+    }
+    for p in changed {
+        peers.insert(p.id, p);
+    }
+    for id in removed {
+        peers.remove(&id);
+    }
+    for patch in patches {
+        if let Some(p) = peers.get_mut(&patch.node_id) {
+            if !patch.key.is_empty() {
+                p.key = patch.key;
+            }
+            if !patch.disco_key.is_empty() {
+                p.disco_key = patch.disco_key;
+            }
+            if let Some(r) = patch.derp_region {
+                p.home_derp = r;
+            }
+            if let Some(eps) = patch.endpoints {
+                p.endpoints = eps;
+            }
+        }
+    }
+}
+
+fn is_lan_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let oct = v4.octets();
+            let is_cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+            !is_cgnat && (v4.is_private() || v4.is_link_local() || v4.is_loopback())
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            let is_tailscale = seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0;
+            !is_tailscale
+                && ((seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80 || v6.is_loopback())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +453,34 @@ mod tests {
         assert_eq!(node.home_derp_id(), 9);
         assert_eq!(node.effective_allowed_ips(), ["100.64.0.1/32"]);
         assert!(msg.peers.is_empty());
+    }
+
+    #[test]
+    fn exit_node_allow_lan_access_bypasses_local_lan_unless_advertised_route() {
+        let routes: Vec<IpNetwork> = vec!["192.168.50.0/24".parse().unwrap()];
+        assert!(should_bypass_exit_node_for_lan(
+            true,
+            true,
+            "192.168.1.1".parse().unwrap(),
+            &routes
+        ));
+        assert!(!should_bypass_exit_node_for_lan(
+            true,
+            false,
+            "192.168.1.1".parse().unwrap(),
+            &routes
+        ));
+        assert!(!should_bypass_exit_node_for_lan(
+            true,
+            true,
+            "100.64.0.2".parse().unwrap(),
+            &routes
+        ));
+        assert!(!should_bypass_exit_node_for_lan(
+            true,
+            true,
+            "192.168.50.10".parse().unwrap(),
+            &routes
+        ));
     }
 }

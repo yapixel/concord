@@ -11,21 +11,23 @@ use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use concord_common::sync::lock;
 use concord_common::{
-    Address, BoxStream, DialCx, DialEnv, HostResolver, Initiator, Outbound, OutboundInfo,
+    Address, BoxStream, ConnStep, DialCx, DialEnv, HostResolver, Initiator, Outbound, OutboundInfo,
     OutboundKind, PacketSession, SockOpts, Tasks,
 };
 use concord_config::proxy::{ProxyDef, TailscaleOpts};
+use concord_net::{DirectPacketSession, dial_tcp};
 use concord_netstack::Congestion;
 use concord_tls::TrustStore;
 use gotatun::device::{Device, DeviceBuilder, Peer};
 use gotatun::x25519::{PublicKey, StaticSecret};
+use ipnetwork::IpNetwork;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
@@ -34,13 +36,13 @@ use self::control::{ControlEndpoint, DialLink, NoiseH2Client, fetch_server_key};
 use self::crypto::{
     CURRENT_CAPABILITY_VERSION, DISCOKEY_PREFIX, NODEKEY_PREFIX, parse_prefixed_key,
 };
-use self::derp::{DerpEvent, DerpSender, connect_and_run_region};
+use self::derp::{DerpEvent, DerpSender, sync_derps};
 use self::dns::{MAGIC_DNS_ADDR, MagicDns, MagicDnsSession};
 use self::magicsock::{MagicFactory, MagicState, PeerMeta};
 use self::state::{IdentityKeys, build_hostinfo, default_hostname};
 use self::wire::{
-    DERPMapMsg, MapRequest, MapResponse, NodeMsg, RegisterAuth, RegisterRequest,
-    collect_allowed_ips, matches_exit_node,
+    MapRequest, MapResponse, NodeMsg, RegisterAuth, RegisterRequest, apply_peer_updates,
+    collect_allowed_ips, matches_exit_node, pick_ip, should_bypass_exit_node_for_lan,
 };
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info_for};
@@ -60,6 +62,15 @@ struct RuntimeStack {
     driver: StackDriver,
     device: tokio::sync::Mutex<Option<TsDevice>>,
     tasks: Tasks,
+}
+
+impl RuntimeStack {
+    async fn stop_device(&self) {
+        if let Some(dev) = self.device.lock().await.take() {
+            dev.stop().await;
+        }
+        self.driver.stop();
+    }
 }
 
 impl Drop for RuntimeStack {
@@ -86,6 +97,7 @@ struct Shared {
     tasks: Tasks,
     magic_dns: Arc<MagicDns>,
     runtime: ArcSwap<Option<Arc<RuntimeStack>>>,
+    accepted_routes: ArcSwap<Vec<IpNetwork>>,
     started: AtomicBool,
     stop: CancellationToken,
 }
@@ -98,6 +110,12 @@ impl Drop for Shared {
 
 struct Tailscale {
     shared: Arc<Shared>,
+}
+
+impl Drop for Tailscale {
+    fn drop(&mut self) {
+        self.shared.stop.cancel();
+    }
 }
 
 struct TsUdpSession {
@@ -146,21 +164,15 @@ impl Outbound for Tailscale {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            let shared = self.shared.clone();
+            let weak = Arc::downgrade(&self.shared);
             let env = env.clone();
             let _ = self.shared.tasks.spawn_to_end(async move {
-                run_tailscale_loop(shared, env).await;
+                run_tailscale_loop(weak, env).await;
             });
         }
     }
 
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
-        let Some(rt) = self.shared.runtime.load_full().as_ref().clone() else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "tailscale endpoint is still connecting",
-            ));
-        };
         let target = match dst {
             Address::Socket(sa) => *sa,
             Address::Domain(host, port) => {
@@ -185,6 +197,24 @@ impl Outbound for Tailscale {
                 SocketAddr::new(ip, *port)
             }
         };
+        if self.should_bypass_exit_node_for_lan(target.ip()) {
+            let direct = DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
+            let stream = dial_tcp(
+                &direct,
+                &Address::Socket(target),
+                self.shared.egress.version(),
+                &self.shared.egress.sock_opts(cx.env),
+            )
+            .await?;
+            cx.mark(ConnStep::Connected);
+            return Ok(Box::new(stream));
+        }
+        let Some(rt) = self.shared.runtime.load_full().as_ref().clone() else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "tailscale endpoint is still connecting",
+            ));
+        };
         let mut conn: TcpConn = rt.stack.connect_tcp(target, Congestion::Cubic)?;
         let established = poll_fn(|poll_cx| conn.poll_established(poll_cx));
         match cx.remaining() {
@@ -207,9 +237,22 @@ impl Outbound for Tailscale {
         {
             return Ok(Arc::new(MagicDnsSession::new(
                 self.shared.magic_dns.clone(),
-                cx.env.resolver.clone(),
-                self.shared.tasks.clone(),
             )));
+        }
+        if let Address::Socket(sa) = hint
+            && self.should_bypass_exit_node_for_lan(sa.ip())
+        {
+            let direct = DialCx::new(cx.env, Initiator::Direct, cx.deadline).with_trace(cx.trace());
+            let session = DirectPacketSession::associate(
+                &direct,
+                hint,
+                self.shared.egress.version(),
+                &self.shared.egress.sock_opts(cx.env),
+                None,
+                &self.shared.tasks,
+            )
+            .await?;
+            return Ok(Arc::new(session));
         }
         let Some(rt) = self.shared.runtime.load_full().as_ref().clone() else {
             return Err(io::Error::new(
@@ -231,25 +274,22 @@ impl Outbound for Tailscale {
     }
 }
 
-fn pick_ip(ips: &[IpAddr], pref: concord_common::IpVersion) -> Option<IpAddr> {
-    match pref {
-        concord_common::IpVersion::Ipv4 => ips.iter().copied().find(IpAddr::is_ipv4),
-        concord_common::IpVersion::Ipv6 => ips.iter().copied().find(IpAddr::is_ipv6),
-        concord_common::IpVersion::Ipv4Prefer | concord_common::IpVersion::Dual => ips
-            .iter()
-            .copied()
-            .find(IpAddr::is_ipv4)
-            .or_else(|| ips.first().copied()),
-        concord_common::IpVersion::Ipv6Prefer => ips
-            .iter()
-            .copied()
-            .find(IpAddr::is_ipv6)
-            .or_else(|| ips.first().copied()),
+impl Tailscale {
+    fn should_bypass_exit_node_for_lan(&self, ip: IpAddr) -> bool {
+        should_bypass_exit_node_for_lan(
+            !self.shared.opts.exit_node.is_empty(),
+            self.shared.opts.exit_node_allow_lan_access,
+            ip,
+            &self.shared.accepted_routes.load(),
+        )
     }
 }
 
-async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
-    let endpoint = match ControlEndpoint::parse(&shared.opts.control_url) {
+async fn run_tailscale_loop(weak: Weak<Shared>, env: Arc<DialEnv>) {
+    let Some(shared_init) = weak.upgrade() else {
+        return;
+    };
+    let endpoint = match ControlEndpoint::parse(&shared_init.opts.control_url) {
         Ok(ep) => ep,
         Err(err) => {
             tracing::error!("tailscale endpoint invalid control-url: {err}");
@@ -258,8 +298,8 @@ async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
     };
     let link = Arc::new(DialLink {
         env,
-        egress: shared.egress.clone(),
-        trust: shared.trust.clone(),
+        egress: shared_init.egress.clone(),
+        trust: shared_init.trust.clone(),
     });
     let udp4 = link
         .env
@@ -268,7 +308,7 @@ async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             &SockOpts {
                 tunnel_udp_buffers: true,
-                ..shared.egress.sock_opts(&link.env)
+                ..shared_init.egress.sock_opts(&link.env)
             },
         )
         .ok()
@@ -280,14 +320,14 @@ async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
             IpAddr::V6(Ipv6Addr::UNSPECIFIED),
             &SockOpts {
                 tunnel_udp_buffers: true,
-                ..shared.egress.sock_opts(&link.env)
+                ..shared_init.egress.sock_opts(&link.env)
             },
         )
         .ok()
         .map(Arc::new);
 
     let (machine_priv, _node_priv, node_pub, disco_priv, disco_pub) = {
-        let keys = lock(&shared.keys);
+        let keys = lock(&shared_init.keys);
         (
             keys.machine_priv,
             keys.node_priv,
@@ -296,21 +336,29 @@ async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
             keys.disco_public_bytes(),
         )
     };
+    let stop = shared_init.stop.clone();
+    drop(shared_init);
     let magic_state = Arc::new(MagicState::new(disco_priv, disco_pub, node_pub, udp4, udp6));
 
     loop {
-        if shared.stop.is_cancelled() {
+        if stop.is_cancelled() {
             return;
         }
-        match run_once(&shared, &endpoint, &link, &magic_state, machine_priv).await {
-            Ok(()) => return,
-            Err(err) => {
-                tracing::warn!("tailscale control loop reconnecting after error: {err}");
-                tokio::select! {
-                    () = shared.stop.cancelled() => return,
-                    () = sleep(CONTROL_RETRY_BACKOFF) => {}
-                }
-            }
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        let res = run_once(&shared, &endpoint, &link, &magic_state, machine_priv).await;
+        drop(shared);
+        if stop.is_cancelled() {
+            return;
+        }
+        match res {
+            Ok(()) => tracing::info!("tailscale control loop reconnecting after stream close"),
+            Err(err) => tracing::warn!("tailscale control loop reconnecting after error: {err}"),
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = sleep(CONTROL_RETRY_BACKOFF) => {}
         }
     }
 }
@@ -402,6 +450,7 @@ async fn drive_map(
                 for (_, stop) in derp_stops {
                     stop.cancel();
                 }
+                magic.clear_derps();
                 return Ok(());
             }
             Some((region, sender)) = derp_ready_rx.recv() => {
@@ -432,6 +481,7 @@ async fn drive_map(
                         &shared.tasks,
                         &shared.stop,
                         &mut derp_stops,
+                        DERP_RETRY_BACKOFF,
                     );
                 }
                 apply_peer_updates(
@@ -457,11 +507,16 @@ async fn drive_map(
                 if let Some(factory) = magic_factory.take()
                     && let Some(sn) = self_node.as_ref()
                 {
+                    let old_rt = shared.runtime.swap(Arc::new(None));
+                    if let Some(prev) = old_rt.as_ref() {
+                        prev.stop_device().await;
+                    }
                     let rt = start_stack(shared, sn, node_priv, factory).await?;
                     shared.runtime.store(Arc::new(Some(rt)));
                 }
                 if let Some(rt) = shared.runtime.load_full().as_ref().as_ref() {
-                    sync_gotatun_peers(rt, magic, &shared.opts, &peer_list).await;
+                    let routes = sync_gotatun_peers(rt, magic, &shared.opts, &peer_list).await;
+                    shared.accepted_routes.store(Arc::new(routes));
                 }
             }
         }
@@ -471,6 +526,7 @@ async fn drive_map(
     for (_, stop) in derp_stops {
         stop.cancel();
     }
+    magic.clear_derps();
     match poll_fut.await {
         Ok(Some(res)) => res,
         _ => Ok(()),
@@ -527,109 +583,6 @@ async fn run_once(
     drive_map(shared, magic, link, node_priv, client, map_req).await
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Internal DERP coordinator helper forwarding shared channels"
-)]
-fn sync_derps(
-    map: &DERPMapMsg,
-    home_id: u16,
-    node_priv: [u8; 32],
-    link: &Arc<DialLink>,
-    ev_tx: &mpsc::Sender<DerpEvent>,
-    ready_tx: &mpsc::Sender<(u16, DerpSender)>,
-    tasks: &Tasks,
-    parent_stop: &CancellationToken,
-    derp_stops: &mut HashMap<u16, CancellationToken>,
-) {
-    let node_pub = self::crypto::curve25519_public(&node_priv);
-    let target_id = if home_id != 0 {
-        home_id
-    } else {
-        map.regions
-            .values()
-            .flatten()
-            .find(|r| !r.avoid)
-            .map(|r| r.region_id)
-            .unwrap_or(0)
-    };
-    if target_id == 0 || derp_stops.contains_key(&target_id) {
-        return;
-    }
-    let Some(region) = map
-        .regions
-        .values()
-        .flatten()
-        .find(|r| r.region_id == target_id)
-        .cloned()
-    else {
-        return;
-    };
-    let link = link.clone();
-    let ev_tx = ev_tx.clone();
-    let ready_tx = ready_tx.clone();
-    let region_stop = parent_stop.child_token();
-    let region_tasks = tasks.with_stop(region_stop.clone());
-    let task_stop = region_stop.clone();
-    tasks.with_stop(region_stop.clone()).spawn(async move {
-        loop {
-            let _ = connect_and_run_region(
-                region.clone(),
-                node_priv,
-                node_pub,
-                link.clone(),
-                ev_tx.clone(),
-                ready_tx.clone(),
-                &region_tasks,
-            )
-            .await;
-            tokio::select! {
-                () = task_stop.cancelled() => break,
-                () = sleep(DERP_RETRY_BACKOFF) => {}
-            }
-        }
-    });
-    derp_stops.insert(target_id, region_stop);
-}
-
-fn apply_peer_updates(
-    peers: &mut HashMap<u64, NodeMsg>,
-    full: Vec<NodeMsg>,
-    changed: Vec<NodeMsg>,
-    removed: Vec<u64>,
-    patches: Vec<wire::PeerChangeMsg>,
-) {
-    if !full.is_empty() {
-        peers.clear();
-        for p in full {
-            peers.insert(p.id, p);
-        }
-        return;
-    }
-    for p in changed {
-        peers.insert(p.id, p);
-    }
-    for id in removed {
-        peers.remove(&id);
-    }
-    for patch in patches {
-        if let Some(p) = peers.get_mut(&patch.node_id) {
-            if !patch.key.is_empty() {
-                p.key = patch.key;
-            }
-            if !patch.disco_key.is_empty() {
-                p.disco_key = patch.disco_key;
-            }
-            if let Some(r) = patch.derp_region {
-                p.home_derp = r;
-            }
-            if let Some(eps) = patch.endpoints {
-                p.endpoints = eps;
-            }
-        }
-    }
-}
-
 async fn start_stack(
     shared: &Arc<Shared>,
     self_node: &NodeMsg,
@@ -674,9 +627,10 @@ async fn sync_gotatun_peers(
     magic: &Arc<MagicState>,
     opts: &TailscaleOpts,
     peers: &[NodeMsg],
-) {
+) -> Vec<IpNetwork> {
     let mut desired = Vec::with_capacity(peers.len());
     let mut keep_keys = HashSet::with_capacity(peers.len());
+    let mut accepted_routes = Vec::new();
     for peer in peers {
         let Ok(node_key) = parse_prefixed_key(&peer.key, NODEKEY_PREFIX) else {
             continue;
@@ -696,6 +650,13 @@ async fn sync_gotatun_peers(
         });
         let is_exit = !opts.exit_node.is_empty() && matches_exit_node(peer, &opts.exit_node);
         let allowed_ips = collect_allowed_ips(peer, opts.accept_routes, is_exit);
+        if opts.accept_routes {
+            for net in &allowed_ips {
+                if net.prefix() > 0 && !accepted_routes.contains(net) {
+                    accepted_routes.push(*net);
+                }
+            }
+        }
         let mut wg_peer = Peer::new(PublicKey::from(node_key))
             .with_endpoint(synth)
             .with_allowed_ips(allowed_ips);
@@ -718,6 +679,7 @@ async fn sync_gotatun_peers(
             })
             .await;
     }
+    accepted_routes
 }
 
 pub(crate) fn build(
@@ -743,8 +705,39 @@ pub(crate) fn build(
             tasks: ctx.tasks.clone(),
             magic_dns: Arc::new(MagicDns::new()),
             runtime: ArcSwap::from_pointee(None),
+            accepted_routes: ArcSwap::from_pointee(Vec::new()),
             started: AtomicBool::new(false),
             stop: CancellationToken::new(),
         }),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_tailscale_cancels_stop_token_and_breaks_cycle() {
+        let shared = Arc::new(Shared {
+            info: crate::direct::info("ts", OutboundKind::Tailscale),
+            egress: Egress::new("ts", &concord_config::proxy::CommonOpts::default()),
+            opts: TailscaleOpts::default(),
+            hostname: "host".to_string(),
+            keys: Mutex::new(IdentityKeys::dummy_for_test()),
+            trust: TrustStore::new(&[], Vec::new()),
+            tasks: Tasks::default(),
+            magic_dns: Arc::new(MagicDns::new()),
+            runtime: ArcSwap::from_pointee(None),
+            accepted_routes: ArcSwap::from_pointee(Vec::new()),
+            started: AtomicBool::new(false),
+            stop: CancellationToken::new(),
+        });
+        let stop = shared.stop.clone();
+        let weak = Arc::downgrade(&shared);
+        let ts = Tailscale { shared };
+        assert!(!stop.is_cancelled());
+        drop(ts);
+        assert!(stop.is_cancelled());
+        assert!(weak.upgrade().is_none());
+    }
 }

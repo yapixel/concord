@@ -1,15 +1,18 @@
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use concord_common::{BoxStream, Tasks};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use super::control::{DialLink, PrefixedStream, read_http_head};
-use super::crypto::{nacl_box_open, nacl_box_seal};
-use super::wire::DERPRegionMsg;
+use super::crypto::{curve25519_public, nacl_box_open, nacl_box_seal};
+use super::wire::{DERPMapMsg, DERPRegionMsg};
 
 const DERP_MAGIC: &[u8; 8] = b"DERP\xf0\x9f\x94\x91";
 const FRAME_SERVER_KEY: u8 = 0x01;
@@ -60,6 +63,11 @@ pub(crate) struct DerpSender {
 impl DerpSender {
     pub(crate) fn try_send(&self, dst_key: [u8; 32], pkt: Vec<u8>) -> bool {
         self.tx.try_send((dst_key, pkt)).is_ok()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(tx: mpsc::Sender<([u8; 32], Vec<u8>)>) -> Self {
+        DerpSender { tx }
     }
 }
 
@@ -294,4 +302,70 @@ pub(crate) async fn connect_and_run_region(
 ) -> io::Result<()> {
     let stream = handshake_derp(&region, node_priv, node_pub, &link).await?;
     pump_derp(stream, region.region_id, events_tx, ready_sender, tasks).await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal DERP coordinator helper forwarding shared channels"
+)]
+pub(crate) fn sync_derps(
+    map: &DERPMapMsg,
+    home_id: u16,
+    node_priv: [u8; 32],
+    link: &Arc<DialLink>,
+    ev_tx: &mpsc::Sender<DerpEvent>,
+    ready_tx: &mpsc::Sender<(u16, DerpSender)>,
+    tasks: &Tasks,
+    parent_stop: &CancellationToken,
+    derp_stops: &mut HashMap<u16, CancellationToken>,
+    retry_backoff: Duration,
+) {
+    let node_pub = curve25519_public(&node_priv);
+    let target_id = if home_id != 0 {
+        home_id
+    } else {
+        map.regions
+            .values()
+            .flatten()
+            .find(|r| !r.avoid)
+            .map(|r| r.region_id)
+            .unwrap_or(0)
+    };
+    if target_id == 0 || derp_stops.contains_key(&target_id) {
+        return;
+    }
+    let Some(region) = map
+        .regions
+        .values()
+        .flatten()
+        .find(|r| r.region_id == target_id)
+        .cloned()
+    else {
+        return;
+    };
+    let link = link.clone();
+    let ev_tx = ev_tx.clone();
+    let ready_tx = ready_tx.clone();
+    let region_stop = parent_stop.child_token();
+    let region_tasks = tasks.with_stop(region_stop.clone());
+    let task_stop = region_stop.clone();
+    tasks.with_stop(region_stop.clone()).spawn(async move {
+        loop {
+            let _ = connect_and_run_region(
+                region.clone(),
+                node_priv,
+                node_pub,
+                link.clone(),
+                ev_tx.clone(),
+                ready_tx.clone(),
+                &region_tasks,
+            )
+            .await;
+            tokio::select! {
+                () = task_stop.cancelled() => break,
+                () = sleep(retry_backoff) => {}
+            }
+        }
+    });
+    derp_stops.insert(target_id, region_stop);
 }

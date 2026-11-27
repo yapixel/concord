@@ -222,6 +222,10 @@ impl MagicState {
         lock(&self.table).derps.insert(region, sender);
     }
 
+    pub(crate) fn clear_derps(&self) {
+        lock(&self.table).derps.clear();
+    }
+
     pub(crate) fn add_reflexive_endpoint(&self, ep: SocketAddr) {
         let mut table = lock(&self.table);
         if !table.reflexive.contains(&ep) {
@@ -231,13 +235,29 @@ impl MagicState {
 
     pub(crate) fn local_endpoints(&self) -> Vec<SocketAddr> {
         let mut out = lock(&self.table).reflexive.clone();
-        for sock in [&self.udp4, &self.udp6].into_iter().flatten() {
-            if let Ok(addr) = sock.local_addr()
-                && addr.port() != 0
-                && !addr.ip().is_unspecified()
-                && !out.contains(&addr)
-            {
-                out.push(addr);
+        let port4 = self
+            .udp4
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+            .filter(|p| *p != 0);
+        let port6 = self
+            .udp6
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port())
+            .filter(|p| *p != 0);
+        for ip in concord_platform::interface_addrs() {
+            let port = match ip {
+                IpAddr::V4(v4) if is_usable_local_v4(v4) => port4,
+                IpAddr::V6(v6) if is_usable_local_v6(v6) => port6,
+                _ => None,
+            };
+            if let Some(p) = port {
+                let sa = SocketAddr::new(ip, p);
+                if !out.contains(&sa) {
+                    out.push(sa);
+                }
             }
         }
         out
@@ -293,20 +313,37 @@ impl MagicState {
         };
         match *msg_type {
             DISCO_PING => {
-                if let (Some(src), Some((txid, _))) = (remote_udp, body.split_first_chunk::<12>()) {
+                if let Some((txid, _)) = body.split_first_chunk::<12>() {
+                    let reported_src = remote_udp
+                        .unwrap_or_else(|| SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0));
                     let mut pong = Vec::with_capacity(2 + 12 + 18);
                     pong.extend_from_slice(&[DISCO_PONG, 0]);
                     pong.extend_from_slice(txid);
-                    pong.extend_from_slice(&encode_addr_port(src));
+                    pong.extend_from_slice(&encode_addr_port(reported_src));
                     let pkt = self.seal_disco(&shared, &pong);
-                    self.send_udp_raw(src, &pkt);
-                    let mut table = lock(&self.table);
-                    if let Some(Some(peer)) = table.peers.get_mut(peer_idx)
-                        && !peer.endpoints.contains(&src)
-                    {
-                        peer.endpoints.push(src);
+                    if let Some(src) = remote_udp {
+                        self.send_udp_raw(src, &pkt);
+                        let mut table = lock(&self.table);
+                        if let Some(Some(peer)) = table.peers.get_mut(peer_idx)
+                            && !peer.endpoints.contains(&src)
+                        {
+                            peer.endpoints.push(src);
+                        }
+                        table.by_remote.insert(src, peer_idx);
+                    } else {
+                        let derp_target =
+                            {
+                                let table = lock(&self.table);
+                                table.peers.get(peer_idx).and_then(|p| p.as_ref()).and_then(
+                                    |peer| {
+                                        table.pick_derp(peer.home_derp).map(|s| (s, peer.node_key))
+                                    },
+                                )
+                            };
+                        if let Some((sender, node_key)) = derp_target {
+                            let _ = sender.try_send(node_key, pkt);
+                        }
                     }
-                    table.by_remote.insert(src, peer_idx);
                 }
             }
             DISCO_PONG => {
@@ -434,17 +471,6 @@ fn decode_addr_port(bytes: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
-pub(crate) fn _stun_binding_request() -> ([u8; 12], Vec<u8>) {
-    let mut txid = [0u8; 12];
-    rand::rng().fill_bytes(&mut txid);
-    let mut pkt = Vec::with_capacity(20);
-    pkt.extend_from_slice(&0x0001u16.to_be_bytes()); // Binding Request
-    pkt.extend_from_slice(&0x0000u16.to_be_bytes());
-    pkt.extend_from_slice(&0x2112_A442u32.to_be_bytes()); // STUN magic cookie
-    pkt.extend_from_slice(&txid);
-    (txid, pkt)
-}
-
 pub(crate) fn parse_stun_response(pkt: &[u8]) -> Option<SocketAddr> {
     if pkt.len() < 20 || pkt.get(0..2) != Some(&[0x01, 0x01]) {
         return None;
@@ -542,7 +568,7 @@ impl UdpSend for MagicSend {
     type SendManyBuf = ();
 
     async fn send_to(&self, packet: Packet, dst: SocketAddr) -> io::Result<()> {
-        let direct_or_derp = {
+        let (direct, needs_refresh, derp, node_key) = {
             let table = lock(&self.state.table);
             let Some(&idx) = table.by_synth.get(&dst) else {
                 return Ok(());
@@ -554,15 +580,19 @@ impl UdpSend for MagicSend {
                 peer.last_pong
                     .is_some_and(|ts| ts.elapsed() < DIRECT_PATH_TTL)
             });
+            let needs_refresh = peer
+                .last_pong
+                .is_none_or(|ts| ts.elapsed() >= DIRECT_PATH_TTL / 2);
             let derp = table.pick_derp(peer.home_derp);
-            (fresh_direct, derp, peer.node_key)
+            (fresh_direct, needs_refresh, derp, peer.node_key)
         };
-        let (direct, derp, node_key) = direct_or_derp;
+        if needs_refresh {
+            self.state.try_probe_peer(dst);
+        }
         if let Some(addr) = direct {
             self.state.send_udp_raw(addr, &packet);
             return Ok(());
         }
-        self.state.try_probe_peer(dst);
         if let Some(sender) = derp {
             let _ = sender.try_send(node_key, packet.to_vec());
         }
@@ -613,7 +643,14 @@ impl UdpRecv for MagicRecv {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let (n, src) = res4?;
+                    let (n, src) = match res4 {
+                        Ok(ok) => ok,
+                        Err(err) if is_transient_udp_error(&err) => {
+                            tracing::debug!("tailscale udp4 transient recv error: {err}");
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
                     let slice = self.buf4.get(..n).unwrap_or(&[]);
                     if let Some(observed) = parse_stun_response(slice) {
                         self.state.add_reflexive_endpoint(observed);
@@ -647,7 +684,14 @@ impl UdpRecv for MagicRecv {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let (n, src) = res6?;
+                    let (n, src) = match res6 {
+                        Ok(ok) => ok,
+                        Err(err) if is_transient_udp_error(&err) => {
+                            tracing::debug!("tailscale udp6 transient recv error: {err}");
+                            continue;
+                        }
+                        Err(err) => return Err(err),
+                    };
                     let slice = self.buf6.get(..n).unwrap_or(&[]);
                     if let Some(observed) = parse_stun_response(slice) {
                         self.state.add_reflexive_endpoint(observed);
@@ -677,5 +721,104 @@ impl UdpRecv for MagicRecv {
                 }
             }
         }
+    }
+}
+
+fn is_usable_local_v4(ip: Ipv4Addr) -> bool {
+    let oct = ip.octets();
+    let is_tailscale_cgnat = oct[0] == 100 && (oct[1] & 0b1100_0000) == 64;
+    !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+        && !is_tailscale_cgnat
+}
+
+fn is_usable_local_v6(ip: Ipv6Addr) -> bool {
+    let seg = ip.segments();
+    let is_link_local = (seg[0] & 0xffc0) == 0xfe80;
+    let is_tailscale = seg[0] == 0xfd7a && seg[1] == 0x115c && seg[2] == 0xa1e0;
+    !ip.is_unspecified()
+        && !ip.is_loopback()
+        && !ip.is_multicast()
+        && !is_link_local
+        && !is_tailscale
+}
+
+fn is_transient_udp_error(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::Interrupted
+    ) || matches!(
+        err.raw_os_error(),
+        Some(100 | 101 | 110 | 111 | 113 | 10051 | 10052 | 10054 | 10065)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_udp_errors_are_ignored_for_recv() {
+        let e = io::Error::new(io::ErrorKind::ConnectionRefused, "icmp unreachable");
+        assert!(is_transient_udp_error(&e));
+        assert!(!is_transient_udp_error(&io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "closed"
+        )));
+    }
+
+    #[test]
+    fn usable_local_addr_filter_excludes_loopback_link_local_and_tailnet() {
+        assert!(!is_usable_local_v4(Ipv4Addr::LOCALHOST));
+        assert!(!is_usable_local_v4(Ipv4Addr::new(169, 254, 1, 1)));
+        assert!(!is_usable_local_v4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(is_usable_local_v4(Ipv4Addr::new(192, 168, 1, 20)));
+
+        assert!(!is_usable_local_v6(Ipv6Addr::LOCALHOST));
+        assert!(!is_usable_local_v6("fe80::1".parse().unwrap()));
+        assert!(!is_usable_local_v6("fd7a:115c:a1e0::1".parse().unwrap()));
+        assert!(is_usable_local_v6("240e::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn disco_ping_over_derp_replies_over_derp() {
+        let peer_disco_priv = [7u8; 32];
+        let peer_disco_pub = crate::tailscale::crypto::curve25519_public(&peer_disco_priv);
+        let my_disco_priv = [9u8; 32];
+        let my_disco_pub = crate::tailscale::crypto::curve25519_public(&my_disco_priv);
+        let peer_node = [3u8; 32];
+        let state = MagicState::new(my_disco_priv, my_disco_pub, [1u8; 32], None, None);
+        state.upsert_peer(&PeerMeta {
+            node_key: peer_node,
+            disco_key: Some(peer_disco_pub),
+            home_derp: 1,
+            endpoints: Vec::new(),
+        });
+        let (tx, mut rx) = mpsc::channel(4);
+        state.register_derp(1, crate::tailscale::derp::DerpSender::for_test(tx));
+
+        let shared = nacl_box_shared_key(&peer_disco_priv, &my_disco_pub);
+        let mut ping = vec![DISCO_PING, 0];
+        ping.extend_from_slice(&[5u8; 12]);
+        ping.extend_from_slice(&peer_node);
+        let sealed = nacl_box_seal_precomputed(&shared, &ping);
+        let mut wire = Vec::new();
+        wire.extend_from_slice(DISCO_MAGIC);
+        wire.extend_from_slice(&peer_disco_pub);
+        wire.extend_from_slice(&sealed);
+
+        assert!(state.handle_disco(&wire, None));
+        let (dst_key, reply) = rx.try_recv().unwrap();
+        assert_eq!(dst_key, peer_node);
+        let opened = nacl_box_open_precomputed(&shared, &reply[DISCO_MAGIC.len() + 32..]).unwrap();
+        assert_eq!(opened[0], DISCO_PONG);
     }
 }

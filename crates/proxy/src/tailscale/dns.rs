@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use arc_swap::ArcSwap;
 use concord_common::packet::PacketBuf;
 use concord_common::sync::lock;
-use concord_common::{Address, HostResolver, Initiator, PacketSession, Tasks};
+use concord_common::{Address, PacketSession};
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::{A, AAAA};
 use hickory_proto::rr::{RData, Record, RecordType};
@@ -184,24 +184,33 @@ impl Queue {
 
 pub(crate) struct MagicDnsSession {
     magic_dns: Arc<MagicDns>,
-    host_resolver: Arc<dyn HostResolver>,
-    tasks: Tasks,
     queue: Arc<Mutex<Queue>>,
 }
 
 impl MagicDnsSession {
-    pub(crate) fn new(
-        magic_dns: Arc<MagicDns>,
-        host_resolver: Arc<dyn HostResolver>,
-        tasks: Tasks,
-    ) -> Self {
+    pub(crate) fn new(magic_dns: Arc<MagicDns>) -> Self {
         MagicDnsSession {
             magic_dns,
-            host_resolver,
-            tasks,
             queue: Arc::new(Mutex::new(Queue::default())),
         }
     }
+}
+
+fn build_nxdomain_reply(query: &[u8]) -> io::Result<Vec<u8>> {
+    let req =
+        Message::from_vec(query).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let mut resp = Message::response(req.metadata.id, OpCode::Query);
+    resp.metadata.message_type = MessageType::Response;
+    resp.metadata.recursion_desired = req.metadata.recursion_desired;
+    resp.metadata.recursion_available = true;
+    if let Some(q) = req.queries.first() {
+        resp.queries.push(q.clone());
+        resp.metadata.response_code = ResponseCode::NXDomain;
+    } else {
+        resp.metadata.response_code = ResponseCode::FormErr;
+    }
+    resp.to_vec()
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
 impl PacketSession for MagicDnsSession {
@@ -211,64 +220,13 @@ impl PacketSession for MagicDnsSession {
         pkt: &mut PacketBuf,
         dst: &Address,
     ) -> Poll<io::Result<()>> {
-        let query = pkt.as_slice().to_vec();
-        match self.magic_dns.answer_local(&query) {
-            Ok(Some(reply)) => {
-                lock(&self.queue).push(dst.clone(), reply);
-                return Poll::Ready(Ok(()));
-            }
+        let query = pkt.as_slice();
+        let reply = match self.magic_dns.answer_local(query) {
+            Ok(Some(reply)) => reply,
+            Ok(None) => build_nxdomain_reply(query)?,
             Err(err) => return Poll::Ready(Err(err)),
-            Ok(None) => {}
-        }
-
-        let resolver = self.host_resolver.clone();
-        let queue = self.queue.clone();
-        let dst = dst.clone();
-        let _ = self.tasks.spawn_detached(async move {
-            let Ok(req) = Message::from_vec(&query) else {
-                return;
-            };
-            let mut resp = Message::response(req.metadata.id, OpCode::Query);
-            resp.metadata.message_type = MessageType::Response;
-            resp.metadata.recursion_desired = req.metadata.recursion_desired;
-            resp.metadata.recursion_available = true;
-            if let Some(q) = req.queries.first() {
-                resp.queries.push(q.clone());
-                let qname = normalize_dns_name(&q.name.to_string());
-                if let Ok(ips) = resolver
-                    .lookup(&qname, concord_common::IpVersion::Dual, Initiator::Other)
-                    .await
-                {
-                    resp.metadata.response_code = ResponseCode::NoError;
-                    for ip in ips.v4.into_iter().chain(ips.v6) {
-                        match (q.query_type, ip) {
-                            (RecordType::A, IpAddr::V4(v4)) => {
-                                resp.answers.push(Record::from_rdata(
-                                    q.name.clone(),
-                                    MAGIC_DNS_TTL_SECS,
-                                    RData::A(A::from(v4)),
-                                ));
-                            }
-                            (RecordType::AAAA, IpAddr::V6(v6)) => {
-                                resp.answers.push(Record::from_rdata(
-                                    q.name.clone(),
-                                    MAGIC_DNS_TTL_SECS,
-                                    RData::AAAA(AAAA::from(v6)),
-                                ));
-                            }
-                            _ => {}
-                        }
-                    }
-                } else {
-                    resp.metadata.response_code = ResponseCode::NXDomain;
-                }
-            } else {
-                resp.metadata.response_code = ResponseCode::FormErr;
-            }
-            if let Ok(bytes) = resp.to_vec() {
-                lock(&queue).push(dst, bytes);
-            }
-        });
+        };
+        lock(&self.queue).push(dst.clone(), reply);
         Poll::Ready(Ok(()))
     }
 
@@ -335,5 +293,35 @@ mod tests {
         let reply = mdns.answer_local(&query_bytes).unwrap().unwrap();
         let parsed = Message::from_vec(&reply).unwrap();
         assert_eq!(parsed.answers.len(), 1);
+    }
+
+    #[test]
+    fn unknown_domain_returns_nxdomain_immediately_without_recursion() {
+        use std::task::Waker;
+
+        let mdns = Arc::new(MagicDns::new());
+        let session = MagicDnsSession::new(mdns);
+
+        let mut req = Message::query();
+        req.add_query(Query::query(
+            Name::from_str("unknown.example.com.").unwrap(),
+            RecordType::A,
+        ));
+        let mut pkt = PacketBuf::from_slice(&req.to_vec().unwrap());
+        let dst = Address::Socket("127.0.0.1:5353".parse().unwrap());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            session.poll_send(&mut cx, &mut pkt, &dst),
+            Poll::Ready(Ok(()))
+        ));
+
+        let mut out = PacketBuf::take();
+        let Poll::Ready(Ok(from)) = session.poll_recv(&mut cx, &mut out) else {
+            panic!("expected immediate NXDOMAIN reply");
+        };
+        assert_eq!(from, dst);
+        let parsed = Message::from_vec(out.as_slice()).unwrap();
+        assert_eq!(parsed.metadata.response_code, ResponseCode::NXDomain);
+        assert!(parsed.answers.is_empty());
     }
 }
