@@ -31,15 +31,11 @@ impl RunningEbpf {
         for task in self.tasks {
             let _ = task.await;
         }
+        // UDP replies may still hold the runtime, so stop it here rather than at its last drop.
         if preserve_guard {
-            self.runtime.preserve_guard();
-        }
-        if let Ok(rt) = Arc::try_unwrap(self.runtime) {
-            if preserve_guard {
-                rt.stop_preserving_guard();
-            } else {
-                rt.stop();
-            }
+            self.runtime.stop_preserving_guard();
+        } else {
+            self.runtime.stop();
         }
     }
 }
