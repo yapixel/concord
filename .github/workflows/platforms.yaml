@@ -21,7 +21,6 @@ env:
 jobs:
   windows-test:
     name: Windows tests
-    if: ${{ !github.event.repository.fork }}
     runs-on: windows-latest
     timeout-minutes: 150
     steps:
@@ -48,7 +47,6 @@ jobs:
 
   windows-arm64-clippy:
     name: Windows arm64 clippy
-    if: ${{ !github.event.repository.fork }}
     runs-on: windows-11-arm
     timeout-minutes: 120
     steps:
@@ -75,7 +73,6 @@ jobs:
 
   macos-x86_64-clippy:
     name: macOS x86_64 clippy
-    if: ${{ !github.event.repository.fork }}
     runs-on: macos-latest
     timeout-minutes: 90
     steps:
@@ -90,7 +87,6 @@ jobs:
 
   linux-arm64-test:
     name: Linux arm64 tests
-    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:
@@ -105,7 +101,6 @@ jobs:
 
   android-size:
     name: Android release size (${{ matrix.target }})
-    if: ${{ !github.event.repository.fork }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:

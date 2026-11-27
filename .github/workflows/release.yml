@@ -1,0 +1,199 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional tag to publish a GitHub Release (leave empty for build-only artifact run)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Build (${{ matrix.asset }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset: linux-amd64
+            budget: 38000000
+          - runner: ubuntu-24.04-arm
+            asset: linux-arm64
+            budget: 38000000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.asset }}
+          save-if: true
+
+      - name: Install CA certificates
+        uses: ./.github/actions/ca-bundle
+
+      - name: Build release binary
+        env:
+          CFLAGS: -DNDEBUG
+          CXXFLAGS: -DNDEBUG
+        run: cargo build --release --locked -p concord-desktop
+
+      - name: Check binary size & stage artifact
+        run: |
+          cargo run --locked -p xtask -- check-size target/release/concord "${{ matrix.budget }}"
+          mkdir -p dist
+          cp target/release/concord "dist/concord-${{ matrix.asset }}"
+          chmod +x "dist/concord-${{ matrix.asset }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-${{ matrix.asset }}
+          path: dist/
+          if-no-files-found: error
+
+  android:
+    name: Build (android-arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-android-arm64
+          save-if: true
+
+      - name: Set up the NDK
+        uses: ./.github/actions/android-ndk
+        with:
+          target: aarch64-linux-android
+          clang: aarch64-linux-android
+          abi: arm64-v8a
+
+      - name: Install CA certificates
+        uses: ./.github/actions/ca-bundle
+
+      - name: Build release concord and libconcord.so
+        env:
+          CFLAGS: -DNDEBUG
+          CXXFLAGS: -DNDEBUG
+        run: cargo build --release --locked --target aarch64-linux-android -p concord-desktop -p concord-android
+
+      - name: Verify ELF, check sizes & stage artifacts
+        run: |
+          if readelf -d target/aarch64-linux-android/release/concord | grep -q 'libc++_shared'; then
+            echo "error: concord links against libc++_shared.so"
+            exit 1
+          fi
+          cargo run --locked -p xtask -- check-size target/aarch64-linux-android/release/concord 34000000
+          cargo run --locked -p xtask -- check-size target/aarch64-linux-android/release/libconcord.so 36000000
+          mkdir -p dist
+          cp target/aarch64-linux-android/release/concord dist/concord-android-arm64
+          cp target/aarch64-linux-android/release/libconcord.so dist/libconcord-android-arm64.so
+          chmod +x dist/concord-android-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-android-arm64
+          path: dist/
+          if-no-files-found: error
+
+  windows:
+    name: Build (windows-amd64)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-windows-amd64
+          save-if: true
+
+      - name: Install NASM
+        shell: bash
+        run: |
+          choco install nasm --no-progress -y > /dev/null
+          printf '%s\n' 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          printf '%s\n' 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Install CA certificates
+        uses: ./.github/actions/ca-bundle
+
+      - name: Build release binary
+        run: cargo build --release --locked -p concord-desktop
+
+      - name: Stage binary and wintun bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, dist-zip | Out-Null
+          Copy-Item target/release/concord.exe dist/concord-windows-amd64.exe
+          Copy-Item target/release/concord.exe dist-zip/concord.exe
+          Copy-Item assets/wintun/amd64/wintun.dll dist-zip/wintun.dll
+          Copy-Item assets/wintun/LICENSE.txt dist-zip/wintun-LICENSE.txt
+          Compress-Archive -Path dist-zip/* -DestinationPath dist/concord-windows-amd64.zip -Force
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-windows-amd64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Checksums & Publish
+    needs: [linux, android, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: asset-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum concord-* libconcord-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload combined release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: concord-release-all
+          path: artifacts/
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
+        run: |
+          cd artifacts
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * --title "$TAG" --generate-notes
+          fi
