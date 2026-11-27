@@ -188,6 +188,7 @@ pub fn find(network: Network, src: SocketAddr) -> Option<ProcessInfo> {
         uid: None,
         name,
         path,
+        packages: Vec::new(),
     })
 }
 

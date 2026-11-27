@@ -101,6 +101,7 @@ impl FlowState {
                     uid: None,
                     name: CORE_NAME.to_string(),
                     path: String::new(),
+                    packages: Vec::new(),
                 })
             }),
             process_looked_up: inner,
@@ -367,6 +368,7 @@ mod tests {
             uid: Some(1000),
             name: "curl".to_string(),
             path: String::new(),
+            packages: Vec::new(),
         }));
         assert_eq!(flow.source_detail(), "10.0.0.1:1000(curl, uid=1000)");
         flow.meta.inbound.kind = InboundKind::Inner;

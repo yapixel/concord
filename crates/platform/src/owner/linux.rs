@@ -158,15 +158,29 @@ pub fn find(network: Network, src: SocketAddr) -> Option<ProcessInfo> {
             (entry.uid, entry.inode)
         }
     };
-    let path = socket_holder(inode, uid)?;
-    let name = Path::new(&path)
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let path = socket_holder(inode, uid);
+    #[cfg(target_os = "android")]
+    let packages = super::android_pkg::packages_for_uid(uid);
+    #[cfg(not(target_os = "android"))]
+    let packages: Vec<String> = Vec::new();
+    let path = match path {
+        Some(path) => path,
+        None if !packages.is_empty() || cfg!(target_os = "android") => String::new(),
+        None => return None,
+    };
+    let name = if path.is_empty() {
+        packages.first().cloned().unwrap_or_default()
+    } else {
+        Path::new(&path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
     Some(ProcessInfo {
         uid: Some(uid),
         name,
         path,
+        packages,
     })
 }
 

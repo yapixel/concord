@@ -110,6 +110,7 @@ impl ListenCtx {
                 kind,
                 name: self.name.clone(),
                 addr: Some(peer.local),
+                ingress_iface: None,
                 user: client.user,
                 host: client.host,
                 user_agent: None,

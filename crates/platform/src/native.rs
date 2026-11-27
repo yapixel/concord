@@ -1,5 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use concord_common::sync;
@@ -7,12 +8,14 @@ use concord_common::{FlowKey, ProcessInfo, RawSocket};
 
 use crate::{InterfaceInfo, Platform, netinfo, owner};
 
-/// The desktop implementation. On Android only the embedding app can protect a
-/// socket or name a flow's owner, so there it answers the rest and returns `None`.
+const WIFI_CACHE_TTL: Duration = Duration::from_secs(5);
+
+/// The desktop implementation. On Root Android `find_owner` also maps UIDs to packages.
 #[derive(Default)]
 pub struct NativePlatform {
     excluded: RwLock<Vec<String>>,
     tables: netinfo::Cache,
+    wifi: RwLock<Option<(Instant, Option<String>)>>,
 }
 
 impl NativePlatform {
@@ -68,8 +71,21 @@ impl Platform for NativePlatform {
         self.tables.invalidate();
     }
 
+    fn wifi_ssid(&self) -> Option<String> {
+        let now = Instant::now();
+        if let Some((at, cached)) = sync::read(&self.wifi).as_ref()
+            && now.duration_since(*at) < WIFI_CACHE_TTL
+        {
+            return cached.clone();
+        }
+        let fresh = netinfo::current_ssid();
+        *sync::write(&self.wifi) = Some((now, fresh.clone()));
+        fresh
+    }
+
     fn network_changed(&self) {
         self.tables.invalidate();
+        *sync::write(&self.wifi) = None;
     }
 }
 

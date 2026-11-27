@@ -198,6 +198,7 @@ pub(crate) fn drive(
                         uid: Some(uid),
                         name: name.to_string(),
                         path: path.to_string(),
+                        packages: Vec::new(),
                     })
                 });
                 state.process_looked_up = true;

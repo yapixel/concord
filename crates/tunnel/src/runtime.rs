@@ -431,6 +431,7 @@ mod owner_cache_tests {
             uid: None,
             name: "app".to_string(),
             path: String::new(),
+            packages: Vec::new(),
         })
     }
 

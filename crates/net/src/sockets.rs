@@ -146,7 +146,7 @@ impl Sockets {
                     .platform
                     .interface_by_name(name)
                     .ok_or_else(|| io_error(format!("interface {name} not found")))?;
-                Ok(Some((Arc::clone(name), info.index)))
+                Ok(Some((info.name, info.index)))
             }
             // mihomo fails the dial too: an unbound socket would follow the TUN's routes.
             None if self.auto_detect_interface() => self
