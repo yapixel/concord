@@ -193,6 +193,13 @@ impl ControlService for Mock {
         ))
     }
 
+    async fn engine_state(
+        &self,
+        _params: EngineStateParams,
+    ) -> Result<Subscription<EngineStatus, EngineStatus>, ApiError> {
+        panic!("inline boom")
+    }
+
     async fn log_watch(
         &self,
         _params: LogWatchParams,
@@ -490,6 +497,15 @@ async fn a_panic_in_a_method_is_an_internal_error_and_the_connection_lives() {
             .unwrap()
             .contains("boom")
     );
+    let alive = client.call("core.stats", Value::Null).await;
+    assert_eq!(alive["result"]["rss"], 42);
+}
+
+#[tokio::test]
+async fn a_panic_in_an_inline_method_is_an_internal_error_and_the_connection_lives() {
+    let (mut client, _, _) = ready(Mock::default()).await;
+    let crashed = client.call("engine.state", json!({})).await;
+    assert_eq!(crashed["error"]["data"]["kind"], "internal", "{crashed}");
     let alive = client.call("core.stats", Value::Null).await;
     assert_eq!(alive["result"]["rss"], 42);
 }

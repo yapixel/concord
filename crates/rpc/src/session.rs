@@ -196,8 +196,9 @@ impl<S: ControlService> Session<S> {
         match spec.exec {
             concord_proto::Exec::Inline => {
                 let mut call = call;
-                match (&mut call).now_or_never() {
+                match AssertUnwindSafe(&mut call).catch_unwind().now_or_never() {
                     Some(outcome) => {
+                        let outcome = outcome.unwrap_or_else(|panic| Err(panic_error(panic)));
                         tasks.spawn(async move { session.settle(request, outcome).await });
                     }
                     None => {
