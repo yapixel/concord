@@ -177,9 +177,14 @@ impl<S: ControlService> Session<S> {
         };
 
         let token = self.root.child_token();
-        {
-            let mut inflight = lock(&self.inflight);
-            inflight.insert(id.clone(), token.clone());
+        if !self.track(&id, &token) {
+            let error = ApiError::new(
+                concord_proto::ErrorData::InvalidParams { path: None },
+                format!("the request id {id} is already in flight"),
+            );
+            let reply = raw_error(concord_proto::INVALID_REQUEST, Some(&id), &error);
+            tasks.spawn(async move { session.send(reply).await });
+            return Ok(());
         }
         let request = Request { id, token };
 
@@ -335,6 +340,17 @@ impl<S: ControlService> Session<S> {
                 outcome.unwrap_or_else(|panic| Err(panic_error(panic)))
             }
         }
+    }
+
+    /// False when `id` is in flight: two requests under one id would share a cancel token and a
+    /// reply id.
+    fn track(&self, id: &str, token: &CancellationToken) -> bool {
+        let mut inflight = lock(&self.inflight);
+        if inflight.contains_key(id) {
+            return false;
+        }
+        inflight.insert(id.to_owned(), token.clone());
+        true
     }
 
     fn forget(&self, id: &str) {
