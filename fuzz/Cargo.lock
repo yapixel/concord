@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "concord-common"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "compact_str",
@@ -468,7 +468,7 @@ dependencies = [
 
 [[package]]
 name = "concord-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "concord-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "aya",
@@ -518,7 +518,7 @@ dependencies = [
 
 [[package]]
 name = "concord-rules"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "concord-tls"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
