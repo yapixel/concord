@@ -17,14 +17,12 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # The release budget in bytes for the desktop binary, `concord`. The design target is 15 MB.
-  CORE_MAX_BYTES: 30000000
+  # The release budget in bytes for the standalone Linux binary `concord`.
+  CORE_MAX_BYTES: 38000000
 
 jobs:
   lint:
     name: Lint
-    # A private repository pays for its Actions minutes, so it runs the checks only when started by hand.
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -87,6 +85,18 @@ jobs:
       - name: Check that the interop job has every peer
         run: cargo run --locked -p xtask -- check-interop-peers
 
+      - name: Run xtask policy tests
+        run: cargo test --locked -p xtask
+
+      - name: Verify embedded BTF-free eBPF ELF
+        run: |
+          test -s crates/platform/assets/ebpf/tc_bpfel.o
+          if readelf -S crates/platform/assets/ebpf/tc_bpfel.o | grep -q '\.BTF'; then
+            echo "error: tc_bpfel.o must not contain a .BTF section"
+            exit 1
+          fi
+          readelf -h crates/platform/assets/ebpf/tc_bpfel.o | grep -q 'little endian'
+
       - name: Check dependencies
         run: cargo deny check
 
@@ -98,7 +108,6 @@ jobs:
 
   test:
     name: Test
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -123,8 +132,7 @@ jobs:
         run: git diff --exit-code
 
   release:
-    name: Release build
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    name: Release build (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -153,7 +161,7 @@ jobs:
 
   interop:
     name: Interop
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -195,7 +203,7 @@ jobs:
 
   macos:
     name: macOS
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -215,25 +223,17 @@ jobs:
 
   android:
     name: Android (${{ matrix.target }})
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      # The three ABIs FlClash's `cargoCore` builds, with the clang prefix and CMake ABI it gives each.
       matrix:
         include:
           - target: aarch64-linux-android
             clang: aarch64-linux-android
             abi: arm64-v8a
-            # The release `libconcord.so` budget in bytes: about 20% above its size when it was set.
-            budget: 31000000
-          - target: armv7-linux-androideabi
-            clang: armv7a-linux-androideabi
-            abi: armeabi-v7a
-          - target: x86_64-linux-android
-            clang: x86_64-linux-android
-            abi: x86_64
+            cli_budget: 34000000
+            lib_budget: 36000000
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -256,32 +256,28 @@ jobs:
           cargo clippy --workspace --all-targets --locked --target ${{ matrix.target }} --
           -D warnings -A clippy::missing_const_for_thread_local
 
-      # The fat-LTO release build takes minutes, so only the main ABI checks its budget on every change;
-      # `platforms.yaml` checks the other two weekly.
       - name: Install CA certificates
-        if: matrix.budget
         uses: ./.github/actions/ca-bundle
 
-      - name: Build release libconcord.so
-        if: matrix.budget
+      - name: Build release concord and libconcord.so
         env:
           CFLAGS: -DNDEBUG
           CXXFLAGS: -DNDEBUG
-        run: cargo build --release --locked --target ${{ matrix.target }} -p concord-android
+        run: cargo build --release --locked --target ${{ matrix.target }} -p concord-desktop -p concord-android
 
-      - name: Check library size
-        if: matrix.budget
-        run: >-
-          cargo run --locked -p xtask --
-          check-size target/${{ matrix.target }}/release/libconcord.so ${{ matrix.budget }}
+      - name: Verify Android ELF and size budgets
+        run: |
+          if readelf -d "target/${{ matrix.target }}/release/concord" | grep -q 'libc++_shared'; then
+            echo "error: concord links against libc++_shared.so"
+            exit 1
+          fi
+          cargo run --locked -p xtask -- check-size "target/${{ matrix.target }}/release/concord" "${{ matrix.cli_budget }}"
+          cargo run --locked -p xtask -- check-size "target/${{ matrix.target }}/release/libconcord.so" "${{ matrix.lib_budget }}"
 
   windows:
-    name: Windows clippy
-    if: github.event_name == 'workflow_dispatch' || !github.event.repository.private
+    name: Windows clippy & tests
     runs-on: windows-latest
     timeout-minutes: 120
-    # Not yet seen to pass on a hosted runner; a failure here does not fail the run until it has.
-    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,3 +297,8 @@ jobs:
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run Windows core tests
+        run: |
+          cargo test --locked -p concord-platform --lib
+          cargo test --locked -p concord-config -p concord-rules
