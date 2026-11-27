@@ -226,12 +226,18 @@ pub(super) async fn establish(
                 state.source_detail(),
                 state.remote_text()
             );
-            inner.nat.flows.remove(&id);
+            forget(&inner, &id, &flow);
         }
-        None => {
-            inner.nat.flows.remove(&id);
-        }
+        None => forget(&inner, &id, &flow),
     }
+}
+
+/// An evicted flow's id may already name a newer flow, which stays.
+fn forget(inner: &Inner, id: &FlowId, flow: &Arc<Flow>) {
+    inner
+        .nat
+        .flows
+        .remove_if(id, |_, current| Arc::ptr_eq(current, flow));
 }
 
 pub(super) async fn finish_sniffing(flow: &Flow, state: &mut FlowState) {
