@@ -315,7 +315,12 @@ mod platform_impl {
                 })
         }
 
-        pub fn sync_network_state(&self, platform: &dyn Platform, excluded: &[String]) {
+        /// Fails when an interface could not be attached, which leaves its traffic unintercepted.
+        pub fn sync_network_state(
+            &self,
+            platform: &dyn Platform,
+            excluded: &[String],
+        ) -> io::Result<()> {
             let default_if = platform.default_interface();
             let local_if = self
                 .config
@@ -328,6 +333,7 @@ mod platform_impl {
             let redirect_name = concord_common::sync::lock(&self.delivery)
                 .as_ref()
                 .map(|d| d.redirect_name.clone());
+            let mut attach = Ok(());
             if let Ok(specs) = TcBackend::build_host_attach_specs(
                 local_if.as_deref(),
                 &shared_ifs,
@@ -335,9 +341,7 @@ mod platform_impl {
                 prio,
             ) {
                 let mut attached = concord_common::sync::lock(&self.attached);
-                if let Err(err) = self.backend.reconcile_attachments(&mut attached, &specs) {
-                    tracing::warn!("eBPF TC attachment reconcile failed: {err}");
-                }
+                attach = self.backend.reconcile_attachments(&mut attached, &specs);
             }
             if self.config.local.enable
                 && let Err(err) = self
@@ -355,6 +359,7 @@ mod platform_impl {
                 }
             }
             self.backend.sweep_idle();
+            attach
         }
 
         pub fn self_bypass_hook(&self) -> Arc<dyn Fn(RawSocket) + Send + Sync> {
@@ -479,7 +484,13 @@ mod fallback_impl {
             None
         }
 
-        pub fn sync_network_state(&self, _platform: &dyn Platform, _excluded: &[String]) {}
+        pub fn sync_network_state(
+            &self,
+            _platform: &dyn Platform,
+            _excluded: &[String],
+        ) -> io::Result<()> {
+            Ok(())
+        }
 
         pub fn stop(&self) {}
     }

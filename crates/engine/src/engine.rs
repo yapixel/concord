@@ -123,7 +123,7 @@ pub struct Engine {
     tun: AsyncMutex<Option<TunRunner>>,
     pub(crate) tun_config: StdMutex<Option<(TunConfig, Option<Prefix>, bool)>>,
     dns_server: AsyncMutex<Option<DnsServer>>,
-    pub(crate) faults: Faults,
+    pub(crate) faults: Arc<Faults>,
     warnings: ArcSwap<Vec<WarningView>>,
     system_dns: StdMutex<Option<Vec<SocketAddr>>>,
     dns_update_seq: AtomicU64,
@@ -223,7 +223,7 @@ impl Engine {
             tun: AsyncMutex::new(None),
             tun_config: StdMutex::new(None),
             dns_server: AsyncMutex::new(None),
-            faults: Faults::default(),
+            faults: Arc::default(),
             warnings: ArcSwap::from_pointee(Vec::new()),
             system_dns: StdMutex::new(None),
             dns_update_seq: AtomicU64::new(0),
@@ -628,8 +628,10 @@ impl Engine {
     pub fn network_changed(&self) {
         self.shared.platform.network_changed();
         let excluded = self.ebpf_excluded_interfaces();
-        self.ebpf
+        let synced = self
+            .ebpf
             .sync_network_state(&*self.shared.platform, &excluded);
+        self.note_ebpf_sync(synced);
         self.reset_resolver_connections();
         self.clear_dns_cache();
         self.mitm.network_changed();
