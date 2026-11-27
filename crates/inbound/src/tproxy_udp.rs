@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -18,6 +19,7 @@ use crate::ctx::{ListenCtx, unmap_addr};
 use crate::transparent::Transparent;
 
 const DRAIN_BATCH: usize = 64;
+const FOREIGN_IDLE: Duration = Duration::from_secs(60);
 
 type Pair = (SocketAddr, SocketAddr);
 
@@ -35,6 +37,7 @@ struct Table {
 struct Foreign {
     socket: UdpSocket,
     closed: CancellationToken,
+    used: AtomicBool,
 }
 
 impl Table {
@@ -52,6 +55,7 @@ impl Table {
         let held = Arc::new(Foreign {
             socket,
             closed: self.cancel.child_token(),
+            used: AtomicBool::new(true),
         });
         foreign.insert(key, held.clone());
         drop(foreign);
@@ -128,6 +132,7 @@ impl UdpReply for Reply {
             Ok(foreign) => foreign,
             Err(err) => return Poll::Ready(Err(err)),
         };
+        foreign.used.store(true, Ordering::Relaxed);
         foreign.socket.poll_send(cx, payload).map_ok(drop)
     }
 
@@ -145,14 +150,25 @@ async fn read_back(table: Arc<Table>, key: Pair, held: Arc<Foreign>) {
     });
     let local = held.socket.local_addr().ok();
     let mut delay = Duration::ZERO;
+    // A long session talking to many peers would otherwise keep one socket per peer.
+    let idle = tokio::time::sleep(FOREIGN_IDLE);
+    tokio::pin!(idle);
     loop {
         let mut packet = PacketBuf::take();
         let received = tokio::select! {
             () = held.closed.cancelled() => break,
+            () = &mut idle => {
+                if !held.used.swap(false, Ordering::Relaxed) {
+                    break;
+                }
+                idle.as_mut().reset(tokio::time::Instant::now() + FOREIGN_IDLE);
+                continue;
+            }
             received = held.socket.recv(packet.spare_mut()) => received,
         };
         match received {
             Ok(len) => {
+                held.used.store(true, Ordering::Relaxed);
                 delay = Duration::ZERO;
                 packet.advance(len);
                 table.deliver(local, packet, &reply, 0);
