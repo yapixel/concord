@@ -149,11 +149,12 @@ pub(crate) async fn serve<S: Stream>(
         let refusal = match verdict {
             Verdict::Granted => {
                 trusted = true;
+                session.client = client;
                 None
             }
+            // A refused credential on a trusted connection must not relabel it.
             Verdict::Refused(status) => Some(status),
         };
-        session.client = client.clone();
 
         if !trusted {
             let status = refusal.unwrap_or(403);
@@ -172,9 +173,9 @@ pub(crate) async fn serve<S: Stream>(
             let _ = session.upgrade(head).await;
             return;
         }
-        if client != last_client {
+        if session.client != last_client {
             session.upstreams.clear();
-            last_client = client;
+            last_client = session.client.clone();
         }
         served = true;
         match session.forward(head, keep_alive).await {

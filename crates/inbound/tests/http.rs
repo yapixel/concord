@@ -334,6 +334,28 @@ async fn a_connection_stays_trusted_after_one_good_credential() {
     assert_eq!(body, b"ok");
 }
 
+#[tokio::test]
+async fn a_refused_credential_on_a_trusted_connection_keeps_the_first_user() {
+    let (fake, _) = origin(|_, _| ok("ok"));
+    let run = start(with_auth(http_only()), fake).await;
+    let mut stream = connect(run.addr(ListenerKind::Http).await).await;
+    let good = format!("{KEEP}Proxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n");
+    stream
+        .write_all(request("http://a.test/", "a.test", &good).as_bytes())
+        .await
+        .unwrap();
+    read_response(&mut stream).await;
+    // mallory:wrong
+    let wrong = format!("{KEEP}Proxy-Authorization: Basic bWFsbG9yeTp3cm9uZw==\r\n");
+    stream
+        .write_all(request("http://b.test/", "b.test", &wrong).as_bytes())
+        .await
+        .unwrap();
+    read_response(&mut stream).await;
+    wait_for(|| run.fake.flow_count() == 2).await;
+    assert_eq!(run.fake.flow(1).inbound.user.as_deref(), Some("alice"));
+}
+
 fn with_host(spec: ListenSpec) -> ListenSpec {
     ListenSpec {
         host_credential: Some(("flclash".into(), "s3cret".into())),
