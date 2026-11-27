@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -10,12 +11,59 @@ use crate::{InterfaceInfo, Platform, netinfo, owner};
 
 const WIFI_CACHE_TTL: Duration = Duration::from_secs(5);
 
+#[derive(Default)]
+struct WifiCache {
+    entry: RwLock<Option<(Instant, Option<String>)>>,
+    refreshing: AtomicBool,
+}
+
+impl WifiCache {
+    fn read_or_refresh(&self) -> Option<String> {
+        let now = Instant::now();
+        let (stale, cached) = {
+            let guard = sync::read(&self.entry);
+            match guard.as_ref() {
+                Some((at, ssid)) if now.duration_since(*at) < WIFI_CACHE_TTL => {
+                    return ssid.clone();
+                }
+                Some((_, ssid)) => (true, ssid.clone()),
+                None => (true, None),
+            }
+        };
+        if stale && tokio::runtime::Handle::try_current().is_err() {
+            let fresh = netinfo::current_ssid();
+            *sync::write(&self.entry) = Some((now, fresh.clone()));
+            return fresh;
+        }
+        cached
+    }
+
+    fn spawn_refresh(cache: &Arc<Self>) {
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        if cache
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let cloned = Arc::clone(cache);
+        tokio::task::spawn_blocking(move || {
+            let fresh = netinfo::current_ssid();
+            *sync::write(&cloned.entry) = Some((Instant::now(), fresh));
+            cloned.refreshing.store(false, Ordering::Release);
+        });
+    }
+}
+
 /// The desktop implementation. On Root Android `find_owner` also maps UIDs to packages.
 #[derive(Default)]
 pub struct NativePlatform {
     excluded: RwLock<Vec<String>>,
     tables: netinfo::Cache,
-    wifi: RwLock<Option<(Instant, Option<String>)>>,
+    wifi: Arc<WifiCache>,
 }
 
 impl NativePlatform {
@@ -72,20 +120,20 @@ impl Platform for NativePlatform {
     }
 
     fn wifi_ssid(&self) -> Option<String> {
-        let now = Instant::now();
-        if let Some((at, cached)) = sync::read(&self.wifi).as_ref()
-            && now.duration_since(*at) < WIFI_CACHE_TTL
-        {
-            return cached.clone();
+        let cached = self.wifi.read_or_refresh();
+        let needs_refresh = sync::read(&self.wifi.entry)
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= WIFI_CACHE_TTL);
+        if needs_refresh {
+            WifiCache::spawn_refresh(&self.wifi);
         }
-        let fresh = netinfo::current_ssid();
-        *sync::write(&self.wifi) = Some((now, fresh.clone()));
-        fresh
+        cached
     }
 
     fn network_changed(&self) {
         self.tables.invalidate();
-        *sync::write(&self.wifi) = None;
+        *sync::write(&self.wifi.entry) = None;
+        WifiCache::spawn_refresh(&self.wifi);
     }
 }
 
