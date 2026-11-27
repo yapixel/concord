@@ -7,6 +7,7 @@ use std::mem::{offset_of, size_of};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use aya::Pod;
+use concord_common::addr::unmap;
 use ipnetwork::IpNetwork;
 
 pub const PROTO_TCP: u8 = 6;
@@ -233,13 +234,6 @@ impl TcAssignKey {
             destination_addr: self.source_addr,
             ..self
         }
-    }
-}
-
-fn unmap(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
     }
 }
 
