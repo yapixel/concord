@@ -266,6 +266,9 @@ struct WriteSide {
     out_off: usize,
     ctrl: Vec<u8>,
     ctrl_off: usize,
+    /// Where an unsent pong ends `ctrl`: RFC 6455 §5.5.3 lets a newer ping replace it, so a peer
+    /// that pings while not reading cannot grow the queue.
+    pong_at: Option<usize>,
     inflight: Option<usize>,
     close_sent: bool,
     client: bool,
@@ -278,6 +281,7 @@ impl WriteSide {
             out_off: 0,
             ctrl: Vec::new(),
             ctrl_off: 0,
+            pong_at: None,
             inflight: None,
             close_sent: false,
             client,
@@ -325,6 +329,17 @@ impl WriteSide {
                 return;
             }
             self.close_sent = true;
+        }
+        if opcode == OP_PONG {
+            if let Some(at) = self.pong_at
+                && at <= self.ctrl.len()
+                && self.ctrl_off <= at
+            {
+                self.ctrl.truncate(at);
+            }
+            self.pong_at = Some(self.ctrl.len());
+        } else {
+            self.pong_at = None;
         }
         encode_frame(&mut self.ctrl, opcode, payload, self.client);
     }
@@ -716,6 +731,18 @@ mod tests {
         let mut body = [reply[6], reply[7]];
         apply_mask(key, 0, &mut body);
         assert_eq!(&body, b"hi");
+    }
+
+    #[test]
+    fn unsent_pongs_collapse_into_the_latest() {
+        let mut side = WriteSide::new(true);
+        for _ in 0..1000 {
+            side.queue_reply(Step::Ping(b"hi".to_vec()));
+        }
+        side.queue_reply(Step::Ping(b"last".to_vec()));
+        let mut one = Vec::new();
+        encode_frame(&mut one, OP_PONG, b"last", true);
+        assert_eq!(side.ctrl.len(), one.len());
     }
 
     #[tokio::test]
