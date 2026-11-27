@@ -16,6 +16,7 @@ use super::wire::{control_entry, datagram, read_control_entry, split_datagram};
 use crate::util::lock;
 
 const MAX_PENDING_PER_ID: usize = 32;
+const MAX_PENDING_TOTAL: usize = 4096;
 const INBOX: usize = 128;
 const WRITER_QUEUE: usize = 64;
 
@@ -32,6 +33,8 @@ struct Slot {
 #[derive(Default)]
 struct RecvSlots {
     by_id: HashMap<u16, Slot>,
+    /// Packets held across every id not yet introduced; the server picks the ids.
+    pending: usize,
     closed: bool,
 }
 
@@ -80,8 +83,10 @@ impl Shared {
             if recv.closed {
                 return;
             }
-            let slot = recv.by_id.entry(id).or_default();
+            let RecvSlots { by_id, pending, .. } = &mut *recv;
+            let slot = by_id.entry(id).or_default();
             slot.target = Some((inbox.clone(), addr.clone()));
+            *pending -= slot.pending.len();
             std::mem::take(&mut slot.pending)
         };
         self.introduced.notify_waiters();
@@ -106,17 +111,25 @@ impl Shared {
 
     fn deliver(&self, id: u16, payload: &[u8]) {
         let mut recv = lock(&self.recv);
-        let RecvSlots { by_id, closed } = &mut *recv;
+        let RecvSlots {
+            by_id,
+            pending,
+            closed,
+        } = &mut *recv;
+        let room = *pending < MAX_PENDING_TOTAL;
         let slot = match by_id.entry(id) {
             Entry::Occupied(slot) => slot.into_mut(),
-            Entry::Vacant(slot) if !*closed => slot.insert(Slot::default()),
+            Entry::Vacant(slot) if !*closed && room => slot.insert(Slot::default()),
             Entry::Vacant(_) => return,
         };
         match &slot.target {
             Some((inbox, addr)) => {
                 let _ = inbox.try_send((addr.clone(), payload.to_vec()));
             }
-            None if slot.pending.len() < MAX_PENDING_PER_ID => slot.pending.push(payload.to_vec()),
+            None if room && slot.pending.len() < MAX_PENDING_PER_ID => {
+                slot.pending.push(payload.to_vec());
+                *pending += 1;
+            }
             None => {}
         }
     }
@@ -155,6 +168,7 @@ impl DatagramHub for Shared {
         let mut recv = lock(&self.recv);
         recv.closed = true;
         recv.by_id.clear();
+        recv.pending = 0;
         drop(recv);
         self.introduced.notify_waiters();
     }
@@ -367,5 +381,21 @@ impl Drop for ShadowPackets {
         if let Some(inbox) = self.inbox.upgrade() {
             self.shared.forget(&lock(&self.recv_ids), &inbox);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packets_for_ids_never_introduced_are_capped_across_ids() {
+        let shared = Shared::default();
+        for id in 0..=u16::MAX {
+            shared.deliver(id, b"x");
+        }
+        let recv = lock(&shared.recv);
+        assert_eq!(recv.pending, MAX_PENDING_TOTAL);
+        assert_eq!(recv.by_id.len(), MAX_PENDING_TOTAL);
     }
 }
