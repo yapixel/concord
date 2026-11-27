@@ -96,7 +96,7 @@ impl Default for Capabilities {
     }
 }
 
-enum Fail {
+pub(super) enum Fail {
     Hard(ConfigError),
     Quarantine(String),
 }
@@ -107,7 +107,7 @@ impl From<ConfigError> for Fail {
     }
 }
 
-type R<T> = std::result::Result<T, Fail>;
+pub(super) type R<T> = std::result::Result<T, Fail>;
 
 fn quarantine<T>(reason: impl Into<String>) -> R<T> {
     Err(Fail::Quarantine(reason.into()))
@@ -141,7 +141,7 @@ pub fn parse_proxy(map: &Map, caps: &Capabilities) -> Result<ProxyParse> {
     }
 }
 
-fn parse_typed(
+pub(super) fn parse_typed(
     f: &mut Fields<'_>,
     type_name: &str,
     caps: &Capabilities,
@@ -197,7 +197,7 @@ fn parse_typed(
     Ok((kind, common, smux))
 }
 
-fn common_opts(f: &mut Fields<'_>) -> R<CommonOpts> {
+pub(super) fn common_opts(f: &mut Fields<'_>) -> R<CommonOpts> {
     Ok(CommonOpts {
         tfo: f.boolean("tfo")?,
         mptcp: f.boolean("mptcp")?,

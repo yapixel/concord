@@ -38,7 +38,9 @@ pub use merge::{
 pub use mitm::MitmDef;
 pub use profile::{LoadOptions, Profile, load, load_raw, load_str};
 pub use provider::parse_provider_content;
-pub use proxy::{Capabilities, ProxyDef, ProxyKind, ProxyParse, Quarantined, parse_proxy};
+pub use proxy::{
+    Capabilities, ProxyDef, ProxyKind, ProxyParse, Quarantined, parse_endpoint, parse_proxy,
+};
 pub use raw::{RawConfig, parse_raw, parse_raw_str, parse_raw_with_key, raw_to_yaml};
 pub use report::{Level, LoadReport, Warning};
 pub use rule::{Cond, RuleDef, RuleLines, parse_rule};

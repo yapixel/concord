@@ -41,6 +41,7 @@ const SAMPLES: &[(&str, &str)] = &[
         "external-controller-cors: {allow-origins: [\"https://a.test\"]}",
     ),
     ("proxies", "proxies: [{name: a, type: direct}]"),
+    ("endpoints", "endpoints: [{name: ts-ep, type: tailscale}]"),
     (
         "proxy-groups",
         "proxy-groups: [{name: g, type: select, proxies: [DIRECT]}]",

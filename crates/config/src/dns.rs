@@ -45,6 +45,7 @@ pub enum UpstreamScheme {
     System,
     Dhcp(String),
     Rcode(Rcode),
+    Tailscale,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,9 +201,22 @@ pub fn parse_upstream(server: &str) -> Result<Upstream> {
                 .ok_or_else(|| ConfigError::new(format!("unsupported RCode type: {name}")))?;
             make(UpstreamScheme::Rcode(code), name, 0, String::new())
         }
-        "ts" | "tailscale" | "et" | "easytier" => {
+        "ts" | "tailscale" => {
+            if authority.is_empty() {
+                return Err(ConfigError::new(format!(
+                    "missing tailscale endpoint name in {scheme}://"
+                )));
+            }
+            make(
+                UpstreamScheme::Tailscale,
+                authority.to_string(),
+                0,
+                String::new(),
+            )
+        }
+        "et" | "easytier" => {
             return Err(ConfigError::new(format!(
-                "unsupported DNS scheme {scheme}://, tailscale and easytier are not supported by this core"
+                "unsupported DNS scheme {scheme}://, easytier is not supported by this core"
             )));
         }
         other => {
@@ -212,12 +226,12 @@ pub fn parse_upstream(server: &str) -> Result<Upstream> {
     Ok(upstream)
 }
 
-/// A tailscale or easytier server is reached through a node of that type, which this core sets
+/// An easytier server is reached through a node of that type, which this core sets
 /// aside, so the server is skipped; a list left with none answers REFUSED rather than letting the
 /// names go to another resolver.
 fn overlay(server: &str) -> bool {
     let scheme = server.split_once("://").map_or("", |(scheme, _)| scheme);
-    ["ts", "tailscale", "et", "easytier"].contains(&scheme.to_ascii_lowercase().as_str())
+    ["et", "easytier"].contains(&scheme.to_ascii_lowercase().as_str())
 }
 
 fn fake_ip_range(text: &str, key: &str, v4: bool) -> Result<Option<IpCidr>> {
@@ -291,7 +305,9 @@ fn policy_keys(key: &str) -> Vec<PolicyKey> {
         }
         let body = key.get(prefix.len()..).unwrap_or_default();
         Some(if body.contains(',') {
-            body.split(',').map(|part| make(part.to_string())).collect()
+            body.split(',')
+                .map(|part| make(part.trim().to_string()))
+                .collect()
         } else {
             vec![make(body.trim().to_string())]
         })
@@ -815,8 +831,8 @@ mod tests {
     #[test]
     fn unsupported_forms_are_errors() {
         for bad in [
-            "ts://node",
-            "tailscale://node",
+            "ts://",
+            "tailscale://",
             "et://node",
             "easytier://node",
             "ftp://x",
@@ -825,6 +841,16 @@ mod tests {
         ] {
             assert!(parse_upstream(bad).is_err(), "{bad}");
         }
+        let ts = parse_upstream("ts://ts-ep").unwrap();
+        assert_eq!(
+            (ts.scheme, ts.host.as_str()),
+            (UpstreamScheme::Tailscale, "ts-ep")
+        );
+        let ts_full = parse_upstream("tailscale://ts-ep").unwrap();
+        assert_eq!(
+            (ts_full.scheme, ts_full.host.as_str()),
+            (UpstreamScheme::Tailscale, "ts-ep")
+        );
     }
 
     #[test]

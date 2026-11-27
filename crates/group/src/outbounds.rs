@@ -76,6 +76,7 @@ pub struct Outbounds {
     groups: Vec<Arc<Group>>,
     builtin_global: bool,
     node_order: Vec<Arc<str>>,
+    endpoint_order: Vec<Arc<str>>,
     providers: Vec<Arc<ProxyProvider>>,
     checks: Vec<Arc<Check>>,
     supervisor: Mutex<Supervisor>,
@@ -111,6 +112,10 @@ impl Outbounds {
 
     pub(crate) fn node_order(&self) -> &[Arc<str>] {
         &self.node_order
+    }
+
+    pub fn endpoints(&self) -> &[Arc<str>] {
+        &self.endpoint_order
     }
 
     pub(crate) fn table(&self) -> &HashMap<Arc<str>, Entry> {

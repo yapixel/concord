@@ -17,7 +17,9 @@ use crate::ntp::NtpConfig;
 use crate::provider::{
     ProxyProviderDef, ProxySource, RuleProviderDef, parse_proxy_provider, parse_rule_providers,
 };
-use crate::proxy::{Capabilities, ProxyDef, ProxyParse, Quarantined, parse_proxy, proxy_warnings};
+use crate::proxy::{
+    Capabilities, ProxyDef, ProxyParse, Quarantined, parse_endpoint, parse_proxy, proxy_warnings,
+};
 use crate::raw::{RawConfig, parse_raw_with_key};
 use crate::report::LoadReport;
 use crate::rule::{RuleDef, RuleLines};
@@ -51,6 +53,7 @@ pub struct Profile {
     pub geo: GeoConfig,
     pub ntp: NtpConfig,
     pub proxies: Vec<ProxyDef>,
+    pub endpoints: Vec<ProxyDef>,
     pub quarantined: Vec<Quarantined>,
     pub quarantined_names: HashSet<String>,
     pub groups: Vec<GroupDef>,
@@ -102,6 +105,7 @@ impl Profile {
                 write_to_system: false,
             },
             proxies: Vec::new(),
+            endpoints: Vec::new(),
             quarantined: Vec::new(),
             quarantined_names: HashSet::new(),
             groups: Vec::new(),
@@ -201,22 +205,25 @@ fn parse_provider_proxies(
 }
 
 fn quarantine_dependents(
-    proxies: &mut Vec<ProxyDef>,
+    list: &mut Vec<ProxyDef>,
+    section: &str,
     quarantined: &mut Vec<Quarantined>,
     names: &mut Names,
     report: &mut LoadReport,
-) {
-    while let Some(position) = proxies.iter().position(|p| {
+) -> bool {
+    let mut removed = false;
+    while let Some(position) = list.iter().position(|p| {
         !p.common.dialer_proxy.is_empty() && names.quarantined.contains(&p.common.dialer_proxy)
     }) {
-        let def = proxies.remove(position);
+        removed = true;
+        let def = list.remove(position);
         let reason = format!(
             "dialer-proxy '{}' is not supported by this core",
             def.common.dialer_proxy
         );
         report.warn(
             "proxy_quarantined",
-            format!("proxies.{}", def.name),
+            format!("{section}.{}", def.name),
             reason.clone(),
         );
         names.known.remove(&def.name);
@@ -229,11 +236,123 @@ fn quarantine_dependents(
             reason,
         });
     }
+    removed
 }
 
-fn validate_dialers(proxies: &[ProxyDef], names: &Names) -> Result<()> {
+fn parse_proxies_list(
+    raw_proxies: Vec<Map>,
+    lines: &[u32],
+    options: &LoadOptions,
+    names: &mut Names,
+    quarantined: &mut Vec<Quarantined>,
+    report: &mut LoadReport,
+) -> Result<Vec<ProxyDef>> {
+    let mut proxies = Vec::with_capacity(raw_proxies.len());
+    for (index, map) in raw_proxies.into_iter().enumerate() {
+        let line = lines.get(index).copied();
+        let parsed = parse_proxy(&map, &options.capabilities)
+            .map_err(|err| err.prefixed(&format!("proxy {index}: ")).with_line(line))?;
+        let name = match &parsed {
+            ProxyParse::Ok(def) => def.name.clone(),
+            ProxyParse::Quarantined { name, .. } => name.clone(),
+        };
+        if names.known.contains(&name) && !is_builtin(&name) || names.quarantined.contains(&name) {
+            return Err(
+                ConfigError::new(format!("proxy {name} is the duplicate name")).with_line(line),
+            );
+        }
+        match parsed {
+            ProxyParse::Ok(def) => {
+                for message in proxy_warnings(&def) {
+                    report.warn(
+                        "proxy_option",
+                        format!("proxies[{index}]"),
+                        format!("{name}: {message}"),
+                    );
+                }
+                names.known.insert(name);
+                proxies.push(*def);
+            }
+            ProxyParse::Quarantined { name, kind, reason } => {
+                report.warn(
+                    "proxy_quarantined",
+                    format!("proxies[{index}]"),
+                    format!("{name}: {reason}"),
+                );
+                names.quarantined.insert(name.clone());
+                quarantined.push(Quarantined {
+                    index: Some(index),
+                    provider: None,
+                    name,
+                    kind,
+                    reason,
+                });
+            }
+        }
+    }
+    Ok(proxies)
+}
+
+fn parse_endpoints(
+    raw_endpoints: Vec<Map>,
+    lines: &[u32],
+    options: &LoadOptions,
+    names: &mut Names,
+    quarantined: &mut Vec<Quarantined>,
+    report: &mut LoadReport,
+) -> Result<Vec<ProxyDef>> {
+    let mut endpoints = Vec::with_capacity(raw_endpoints.len());
+    for (index, map) in raw_endpoints.into_iter().enumerate() {
+        let line = lines.get(index).copied();
+        let parsed = parse_endpoint(&map, &options.capabilities)
+            .map_err(|err| err.prefixed(&format!("endpoint {index}: ")).with_line(line))?;
+        let name = match &parsed {
+            ProxyParse::Ok(def) => def.name.clone(),
+            ProxyParse::Quarantined { name, .. } => name.clone(),
+        };
+        if names.known.contains(&name) && !is_builtin(&name) || names.quarantined.contains(&name) {
+            return Err(
+                ConfigError::new(format!("endpoint {name} is the duplicate name")).with_line(line),
+            );
+        }
+        match parsed {
+            ProxyParse::Ok(def) => {
+                for message in proxy_warnings(&def) {
+                    report.warn(
+                        "proxy_option",
+                        format!("endpoints[{index}]"),
+                        format!("{name}: {message}"),
+                    );
+                }
+                names.known.insert(name);
+                endpoints.push(*def);
+            }
+            ProxyParse::Quarantined { name, kind, reason } => {
+                report.warn(
+                    "proxy_quarantined",
+                    format!("endpoints[{index}]"),
+                    format!("{name}: {reason}"),
+                );
+                names.quarantined.insert(name.clone());
+                quarantined.push(Quarantined {
+                    index: Some(index),
+                    provider: None,
+                    name,
+                    kind,
+                    reason,
+                });
+            }
+        }
+    }
+    Ok(endpoints)
+}
+
+fn validate_dialers<'a>(
+    defs: impl Iterator<Item = &'a ProxyDef> + Clone,
+    names: &Names,
+) -> Result<()> {
     let mut graph: HashMap<&str, &str> = HashMap::new();
-    for proxy in proxies {
+    for proxy in defs {
         let dialer = proxy.common.dialer_proxy.as_str();
         if dialer.is_empty() {
             continue;
@@ -470,51 +589,36 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         groups: HashSet::new(),
         quarantined: HashSet::new(),
     };
-    let mut proxies: Vec<ProxyDef> = Vec::with_capacity(raw.proxies.len());
     let mut quarantined: Vec<Quarantined> = Vec::new();
-    for (index, map) in std::mem::take(&mut raw.proxies).into_iter().enumerate() {
-        let line = raw.lines.proxies.get(index).copied();
-        let parsed = parse_proxy(&map, &options.capabilities)
-            .map_err(|err| err.prefixed(&format!("proxy {index}: ")).with_line(line))?;
-        let name = match &parsed {
-            ProxyParse::Ok(def) => def.name.clone(),
-            ProxyParse::Quarantined { name, .. } => name.clone(),
-        };
-        if names.known.contains(&name) && !is_builtin(&name) || names.quarantined.contains(&name) {
-            return Err(
-                ConfigError::new(format!("proxy {name} is the duplicate name")).with_line(line),
-            );
-        }
-        match parsed {
-            ProxyParse::Ok(def) => {
-                for message in proxy_warnings(&def) {
-                    report.warn(
-                        "proxy_option",
-                        format!("proxies[{index}]"),
-                        format!("{name}: {message}"),
-                    );
-                }
-                names.known.insert(name);
-                proxies.push(*def);
-            }
-            ProxyParse::Quarantined { name, kind, reason } => {
-                report.warn(
-                    "proxy_quarantined",
-                    format!("proxies[{index}]"),
-                    format!("{name}: {reason}"),
-                );
-                names.quarantined.insert(name.clone());
-                quarantined.push(Quarantined {
-                    index: Some(index),
-                    provider: None,
-                    name,
-                    kind,
-                    reason,
-                });
-            }
-        }
-    }
-    quarantine_dependents(&mut proxies, &mut quarantined, &mut names, &mut report);
+    let mut proxies = parse_proxies_list(
+        std::mem::take(&mut raw.proxies),
+        &raw.lines.proxies,
+        options,
+        &mut names,
+        &mut quarantined,
+        &mut report,
+    )?;
+    let mut endpoints = parse_endpoints(
+        std::mem::take(&mut raw.endpoints),
+        &raw.lines.endpoints,
+        options,
+        &mut names,
+        &mut quarantined,
+        &mut report,
+    )?;
+    while quarantine_dependents(
+        &mut proxies,
+        "proxies",
+        &mut quarantined,
+        &mut names,
+        &mut report,
+    ) || quarantine_dependents(
+        &mut endpoints,
+        "endpoints",
+        &mut quarantined,
+        &mut names,
+        &mut report,
+    ) {}
 
     let mut proxy_providers = Vec::with_capacity(raw.proxy_providers.len());
     for (name, map) in &raw.proxy_providers {
@@ -552,7 +656,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut referenced_quarantined,
     )?;
-    validate_dialers(&proxies, &names)?;
+    validate_dialers(proxies.iter().chain(&endpoints), &names)?;
     if !names.groups.contains("GLOBAL") {
         let global = GroupDef::global(&proxies, &groups, DEFAULT_TEST_URL);
         groups.push(global);
@@ -570,6 +674,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         rule_scripts: &rule_scripts,
         refuse_unknown_scripts: false,
     };
+    collect_dns_modes(&dns, &mut general.modes);
     let (rules, sub_rules) = checked_rules(
         rules,
         &raw.lines.rules,
@@ -578,16 +683,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut general.modes,
     )?;
-    for rule in &dns.fake_ip_filter_rules {
-        let mut sets = Vec::new();
-        rule.cond.rule_sets(&mut sets);
-        if let Some(missing) = sets.into_iter().find(|name| !provider_names.contains(name)) {
-            return Err(ConfigError::new(format!(
-                "dns.fake-ip-filter [{}] error: rule-set '{missing}' not found",
-                rule.text
-            )));
-        }
-    }
+    check_fake_ip_sets(&dns, &provider_names)?;
 
     let flag = |map: &Map, key: &str| {
         map.get(key)
@@ -603,6 +699,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         geo,
         ntp,
         proxies,
+        endpoints,
         quarantined_names: names.quarantined,
         quarantined,
         groups,
@@ -619,6 +716,39 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         tls: TlsConfig::from_map(&raw.tls),
         report,
     })
+}
+
+fn collect_dns_modes(dns: &DnsConfig, modes: &mut Vec<String>) {
+    for entry in dns
+        .nameserver_policy
+        .iter()
+        .chain(&dns.proxy_server_nameserver_policy)
+    {
+        let crate::dns::PolicyKey::ClashMode(name) = &entry.key else {
+            continue;
+        };
+        let trimmed = name.trim();
+        if !trimmed.is_empty()
+            && concord_common::TunnelMode::parse(trimmed).is_none()
+            && !modes.iter().any(|m| m.eq_ignore_ascii_case(trimmed))
+        {
+            modes.push(trimmed.to_string());
+        }
+    }
+}
+
+fn check_fake_ip_sets(dns: &DnsConfig, provider_names: &HashSet<&str>) -> Result<()> {
+    for rule in &dns.fake_ip_filter_rules {
+        let mut sets = Vec::new();
+        rule.cond.rule_sets(&mut sets);
+        if let Some(missing) = sets.into_iter().find(|name| !provider_names.contains(name)) {
+            return Err(ConfigError::new(format!(
+                "dns.fake-ip-filter [{}] error: rule-set '{missing}' not found",
+                rule.text
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -769,22 +899,23 @@ rules:
     }
 
     #[test]
-    fn a_tailscale_dns_server_is_skipped_and_a_list_of_only_those_answers_refused() {
+    fn a_tailscale_dns_server_parses_while_easytier_is_skipped_and_refused() {
         let profile = load_text(
-            "dns:\n  nameserver: ['ts://node', 8.8.8.8]\n  nameserver-policy: {'+.ts.net': 'tailscale://node'}\n",
+            "endpoints:\n  - {name: ts-ep, type: tailscale}\ndns:\n  nameserver: ['ts://ts-ep', 'et://node', 8.8.8.8]\n  nameserver-policy: {'+.ts.net': 'tailscale://ts-ep', '+.et.net': 'easytier://node'}\n",
         )
         .unwrap();
-        let texts: Vec<&str> = profile
-            .dns
-            .nameserver
-            .iter()
-            .map(|ns| ns.text.as_str())
-            .collect();
-        assert_eq!(texts, ["8.8.8.8"]);
-        let policy = &profile.dns.nameserver_policy[0].servers;
-        assert_eq!(policy.len(), 1);
         assert_eq!(
-            policy[0].scheme,
+            profile.dns.nameserver[0].scheme,
+            crate::dns::UpstreamScheme::Tailscale
+        );
+        assert_eq!(profile.dns.nameserver[0].host, "ts-ep");
+        assert_eq!(profile.dns.nameserver[1].text, "8.8.8.8");
+        assert_eq!(
+            profile.dns.nameserver_policy[0].servers[0].scheme,
+            crate::dns::UpstreamScheme::Tailscale
+        );
+        assert_eq!(
+            profile.dns.nameserver_policy[1].servers[0].scheme,
             crate::dns::UpstreamScheme::Rcode(crate::dns::Rcode::Refused)
         );
         let warned: Vec<(&str, &str)> = profile
@@ -796,10 +927,24 @@ rules:
         assert_eq!(
             warned,
             [
-                ("not_applied", "dns.nameserver[0]"),
-                ("not_applied", "dns.nameserver-policy[+.ts.net][0]"),
+                ("not_applied", "dns.nameserver[1]"),
+                ("not_applied", "dns.nameserver-policy[+.et.net][0]"),
             ]
         );
+    }
+
+    #[test]
+    fn endpoints_are_routable_but_excluded_from_proxies_and_global() {
+        let profile = load_text(
+            "endpoints:\n  - {tag: ts-ep, type: tailscale, accept-routes: true, detour: DIRECT}\nproxies:\n  - {name: a, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: g, type: select, include-all-proxies: true}\nrules:\n  - IP-CIDR,100.64.0.0/10,ts-ep,no-resolve\n  - MATCH,g\n",
+        )
+        .unwrap();
+        assert_eq!(profile.endpoints.len(), 1);
+        assert_eq!(profile.endpoints[0].name, "ts-ep");
+        assert_eq!(profile.endpoints[0].common.dialer_proxy, "DIRECT");
+        assert_eq!(profile.groups[0].proxies, ["a"]);
+        assert_eq!(profile.groups[1].name, "GLOBAL");
+        assert!(!profile.groups[1].proxies.contains(&"ts-ep".to_string()));
     }
 
     #[test]

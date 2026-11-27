@@ -36,6 +36,7 @@
       "mitm"
     ],
     "t1": [
+      "endpoints",
       "modes",
       "redir-port",
       "tproxy-port",

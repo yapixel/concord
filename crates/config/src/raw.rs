@@ -16,6 +16,7 @@ use crate::yaml::{self, ParsedDocument, SourceLines};
 #[derive(Clone, Debug)]
 pub struct RawConfig {
     pub general: Map,
+    pub endpoints: Vec<Map>,
     pub proxies: Vec<Map>,
     pub proxy_groups: Vec<Map>,
     pub proxy_providers: IndexMap<String, Map>,
@@ -184,6 +185,7 @@ impl RawConfig {
     fn bare() -> RawConfig {
         RawConfig {
             general: keys::general_defaults(),
+            endpoints: Vec::new(),
             proxies: Vec::new(),
             proxy_groups: Vec::new(),
             proxy_providers: IndexMap::new(),
@@ -213,6 +215,9 @@ impl RawConfig {
         raw.rules = doc.rules.unwrap_or_default();
         for (key, value) in doc.root {
             match key.as_str() {
+                "endpoints" => {
+                    raw.endpoints = expect_maps(value, "endpoints", &raw.lines.endpoints)?;
+                }
                 "proxies" => raw.proxies = expect_maps(value, "proxies", &raw.lines.proxies)?,
                 "proxy-groups" => {
                     raw.proxy_groups = expect_maps(value, "proxy-groups", &raw.lines.proxy_groups)?;
@@ -335,6 +340,10 @@ impl RawConfig {
         );
         if heavy {
             out.insert(
+                "endpoints".into(),
+                Value::Array(self.endpoints.iter().cloned().map(Value::Object).collect()),
+            );
+            out.insert(
                 "proxies".into(),
                 Value::Array(self.proxies.iter().cloned().map(Value::Object).collect()),
             );
@@ -358,7 +367,7 @@ impl RawConfig {
                 ),
             );
         } else {
-            for key in ["proxies", "proxy-groups", "rule", "sub-rules"] {
+            for key in ["endpoints", "proxies", "proxy-groups", "rule", "sub-rules"] {
                 out.insert(key.into(), Value::Null);
             }
         }
@@ -456,6 +465,7 @@ pub fn raw_to_yaml(raw: &RawConfig) -> String {
     for (key, value) in &raw.extra {
         yaml::write_entry(&mut out, key, value);
     }
+    yaml::write_map_list(&mut out, "endpoints", &raw.endpoints);
     yaml::write_map_list(&mut out, "proxies", &raw.proxies);
     yaml::write_map_list(&mut out, "proxy-groups", &raw.proxy_groups);
     yaml::write_rules(&mut out, "rules", &raw.rules);

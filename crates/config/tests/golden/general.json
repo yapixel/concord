@@ -38,6 +38,7 @@
   "rule-providers": null,
   "sub-rules": null,
   "geodata-mode": false,
+  "endpoints": [],
   "proxies": [],
   "proxy-groups": [],
   "rule": [],

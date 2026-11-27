@@ -121,6 +121,20 @@ impl Builder<'_> {
             UpstreamScheme::Quic => {
                 Arc::new(DoqClient::new(up.host.clone(), up.port, connector, &params).map_err(io)?)
             }
+            UpstreamScheme::Tailscale => {
+                // MagicDNS service sits at 100.100.100.100:53 inside the named Tailscale endpoint.
+                let ts_connector = Arc::new(Connector::new(
+                    Arc::clone(&self.shared),
+                    Via::Named(up.host.clone()),
+                    self.bootstrap.clone(),
+                ));
+                Arc::new(PlainClient::new(
+                    Transport::Udp,
+                    "100.100.100.100".to_string(),
+                    53,
+                    ts_connector,
+                ))
+            }
         };
         self.raw.insert(key, Arc::clone(&client));
         self.all.push(Arc::clone(&client));
@@ -273,6 +287,16 @@ fn enhancer(
     Ok(enhancer.with_mapping())
 }
 
+fn default_system_ns(enabled: bool) -> Vec<SocketAddr> {
+    if enabled {
+        return Vec::new();
+    }
+    FALLBACK_SYSTEM_SERVERS
+        .iter()
+        .filter_map(|text| text.parse::<SocketAddr>().ok())
+        .collect()
+}
+
 impl Resolver {
     /// Builds everything from the configuration; nothing is dialed until the
     /// first question.
@@ -291,14 +315,7 @@ impl Resolver {
         });
         let tasks = shared.tasks.clone();
         let system = Arc::new(SystemServers::new(deps.platform));
-        let default_ns = if config.enable {
-            Vec::new()
-        } else {
-            FALLBACK_SYSTEM_SERVERS
-                .iter()
-                .filter_map(|text| text.parse::<SocketAddr>().ok())
-                .collect()
-        };
+        let default_ns = default_system_ns(config.enable);
         let system_client: ClientRef = Arc::new(SystemClient::new(
             Arc::clone(&system),
             Arc::clone(&shared),

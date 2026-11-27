@@ -80,6 +80,7 @@
       "MATCH,Select"
     ]
   },
+  "endpoints": [],
   "proxies": [
     {
       "name": "a",

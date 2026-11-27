@@ -14,6 +14,7 @@ const ALIAS_RATIO_HIGH: usize = 4_000_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceLines {
+    pub endpoints: Vec<u32>,
     pub proxies: Vec<u32>,
     pub proxy_groups: Vec<u32>,
     pub rules: Vec<u32>,
@@ -422,6 +423,7 @@ impl Builder {
         }
         let target = match self.frames.as_slice() {
             [Frame::Map { key: Some(key), .. }, Frame::Seq { .. }] => match key.as_str() {
+                "endpoints" => &mut self.lines.endpoints,
                 "proxies" => &mut self.lines.proxies,
                 "proxy-groups" => &mut self.lines.proxy_groups,
                 "rules" => &mut self.lines.rules,

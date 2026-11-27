@@ -632,6 +632,23 @@ pub struct RematchOpts {
     pub target_sub_rule: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TailscaleOpts {
+    pub state_directory: String,
+    pub auth_key: String,
+    pub control_url: String,
+    pub ephemeral: bool,
+    pub hostname: String,
+    pub accept_routes: bool,
+    pub exit_node: String,
+    pub exit_node_allow_lan_access: bool,
+    pub advertise_routes: Vec<String>,
+    pub advertise_exit_node: bool,
+    pub advertise_tags: Vec<String>,
+    pub listen_port: u16,
+    pub udp_timeout: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProxyKind {
     Direct(DirectOpts),
@@ -657,6 +674,7 @@ pub enum ProxyKind {
     Mieru(MieruOpts),
     Ssh(SshOpts),
     ShadowQuic(Box<ShadowQuicOpts>),
+    Tailscale(Box<TailscaleOpts>),
 }
 
 impl ProxyKind {
@@ -685,6 +703,7 @@ impl ProxyKind {
             ProxyKind::Mieru(_) => "mieru",
             ProxyKind::Ssh(_) => "ssh",
             ProxyKind::ShadowQuic(_) => "shadowquic",
+            ProxyKind::Tailscale(_) => "tailscale",
         }
     }
 
@@ -694,7 +713,8 @@ impl ProxyKind {
             | ProxyKind::Reject(_)
             | ProxyKind::Dns(_)
             | ProxyKind::Rematch(_)
-            | ProxyKind::WireGuard(_) => None,
+            | ProxyKind::WireGuard(_)
+            | ProxyKind::Tailscale(_) => None,
             ProxyKind::Masque(o) => Some((&o.server, o.port)),
             ProxyKind::OpenVpn(o) => Some((&o.server, o.port)),
 
