@@ -26,6 +26,7 @@ pub struct RawConfig {
     pub hosts: Map,
     pub dns: Map,
     pub tun: Map,
+    pub ebpf: Map,
     pub sniffer: Map,
     pub ntp: Map,
     pub geox_url: Map,
@@ -195,6 +196,7 @@ impl RawConfig {
             hosts: Map::new(),
             dns: keys::dns_defaults(),
             tun: keys::tun_defaults(),
+            ebpf: Map::new(),
             sniffer: keys::sniffer_defaults(),
             ntp: keys::ntp_defaults(),
             geox_url: keys::geox_defaults(),
@@ -255,6 +257,7 @@ impl RawConfig {
                     let user = expect_map(value, "tls")?;
                     raw.tls = keys::overlay(&keys::tls_defaults(), user);
                 }
+                "ebpf" => raw.ebpf = expect_map(value, "ebpf")?,
                 "mitm" => {
                     let user = expect_map(value, "mitm")?;
                     raw.mitm = keys::overlay(&keys::mitm_defaults(), user);

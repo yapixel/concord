@@ -6,7 +6,7 @@ file-lines crates/proxy/src/vmess/crypto.rs 807
 file-lines crates/tls/src/record.rs 989
 file-lines tools/bench/src/load.rs 1105
 file-lines tools/bench/src/runner.rs 869 raised from 852: the rig starts, watches and stops one OpenVPN server per openvpn case, and builds its cases in build_cases
-fn-lines crates/config/src/profile.rs::load_raw 164
+fn-lines crates/config/src/profile.rs::load_raw 154
 fn-lines crates/config/src/profile.rs::resolve_groups 144 raised from 142: a group in `use` and GLOBAL as a member are refused at load, as mihomo does
 fn-lines crates/config/src/share_link/decode.rs::decode_line 294
 fn-lines crates/config/src/share_link/decode.rs::decode_vmess 172

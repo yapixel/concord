@@ -10,6 +10,7 @@ use concord_common::{
     Address, BoxStream, ClockOffset, CoreOptions, DialEnv, EventSink, HostResolver, NodeDialer,
     PacketSession, SockOpts,
 };
+use concord_config::ebpf::EbpfConfig;
 use concord_config::general::General;
 use concord_config::mitm::modules::{ModuleTexts, Unreadable};
 use concord_config::ntp::NtpConfig;
@@ -331,6 +332,7 @@ pub(crate) struct Applied {
     pub general: General,
     pub ntp: NtpConfig,
     pub tun: TunConfig,
+    pub ebpf: EbpfConfig,
     pub tun_inet4: Option<Prefix>,
     pub dns_listen: String,
     pub dns_listen_mark: u32,
@@ -623,6 +625,7 @@ pub(crate) async fn build(
         store_fake_ip: profile.store_fake_ip,
         sniffing: profile.sniffer.enable,
         tun: profile.tun,
+        ebpf: profile.ebpf,
         ntp: profile.ntp,
         general: profile.general,
         stop: CancellationToken::new(),

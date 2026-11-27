@@ -18,9 +18,15 @@ async-trait = { workspace = true }
 socket2 = { workspace = true }
 tracing = { workspace = true }
 rustls-pki-types = { workspace = true }
+ipnetwork = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+aya = { workspace = true }
+futures-util = { workspace = true }
+rtnetlink = { workspace = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
 rustls-native-certs = { workspace = true }

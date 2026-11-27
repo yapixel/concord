@@ -61,6 +61,7 @@ pub fn fault(fault: concord_engine::ServiceFault) -> ServiceFault {
             Service::Socks => FaultService::Socks,
             Service::Redir => FaultService::Redir,
             Service::TProxy => FaultService::Tproxy,
+            Service::Ebpf => FaultService::Tun,
             Service::Tun => FaultService::Tun,
             Service::Dns => FaultService::Dns,
         },

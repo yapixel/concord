@@ -1,7 +1,7 @@
 use std::io;
 use std::net::SocketAddr;
 
-use concord_common::{Address, InboundKind};
+use concord_common::{Address, InboundInfo, InboundKind};
 pub use concord_platform::TproxyDatagram;
 use socket2::Socket;
 use tokio::net::{TcpStream, UdpSocket};
@@ -27,6 +27,9 @@ pub trait Transparent: Send + Sync + 'static {
     fn reply_socket(&self, _from: SocketAddr, _to: SocketAddr) -> io::Result<std::net::UdpSocket> {
         Err(io::ErrorKind::Unsupported.into())
     }
+
+    /// Optional per-flow enrichment hook (e.g. eBPF `IN-IF` / `InboundKind::Ebpf`).
+    fn enrich_udp(&self, _inbound: &mut InboundInfo, _src: SocketAddr, _dst: SocketAddr) {}
 }
 
 pub(crate) async fn handle_redir(

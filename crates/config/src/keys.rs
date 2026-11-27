@@ -172,6 +172,7 @@ pub const TOP_T0: &[&str] = &[
 
 pub const TOP_T1: &[&str] = &[
     "endpoints",
+    "ebpf",
     "modes",
     "redir-port",
     "tproxy-port",

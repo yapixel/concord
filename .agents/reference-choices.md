@@ -734,6 +734,8 @@ MiB, GiB, ns, µs, ms, s, min, h), or as the source text in backticks; `cfg` var
 | `proxy::stack::MAX_TX_BACKLOG` | 256 | B | sing-tun's MemoryTun holds 2 x batchSize = 256 data packets per peer for wireguard-go (`tun_memory_queue.go:33`, `memoryTunDefaultBatchSize = 128` `tun_memory.go:12`), the device sing-box gives WireGuard; same value. |
 | `proxy::stack::OUTBOUND_QUEUE` | 1024 | B | wireguard-go QueueOutboundSize = QueueInboundSize = 1024 (sing-box's wireguard-go `device/queueconstants_default.go:14-15`); same value. |
 | `proxy::stack::RX_BATCH` | 64 | B | sing-tun goReadBatch = 64 (`stack_go_profile_default.go:14`), packets its stack takes per read; same value. |
+| `engine::ebpf::EBPF_MAINTENANCE_INTERVAL` | 2 s | O | Periodic eBPF host-interface/VPN-readiness/idle-flow maintenance interval (`crates/engine/src/ebpf.rs:14`). |
+| `platform::ebpf::backend::IDLE_FLOW_TIMEOUT_NS` | 120000000000 | O | Idle eBPF TC assignment and return-route expiration 120 s (`crates/platform/src/ebpf/backend.rs:43`). |
 | `proxy::stack::UDP_RECEIVE_CAPACITY` | 212992 | B | sing-tun charges a userspace UDP socket's queued datagrams in bytes up to goUDPReceiveCapacity = 212992 (`stack_go_udp_socket.go:26`, checked `:175`), the stack sing-box runs WireGuard over; same value, also in bytes. |
 | `proxy::tailscale::CONTROL_RETRY_BACKOFF` | 5 s | O | Fixed 5 s retry interval for Concord's Tailscale control reconnect loop (`crates/proxy/src/tailscale/mod.rs:47`). |
 | `proxy::tailscale::DERP_RETRY_BACKOFF` | 3 s | O | Fixed 3 s retry interval when reconnecting a dropped DERP relay session (`crates/proxy/src/tailscale/mod.rs:48`). |
@@ -987,3 +989,6 @@ tunables. `module::*` covers every constant in that module and its submodules th
 | `proxy::tailscale::derp::*` | Tailscale DERP v2 framing (`derp/derp.go`): `DERP_PROTOCOL_VERSION = 2`, frame types `0x01`..`0x13`, `MAX_DERP_FRAME = 256 KiB`. |
 | `proxy::tailscale::control::MAX_HTTP_HEADER_BYTES`, `proxy::tailscale::control::MAX_MAP_FRAME_BYTES` | Control HTTP response header cap 32 KiB and tailnet `/machine/map` length-prefixed frame cap 32 MiB (`control/controlclient/direct.go`). |
 | `proxy::tailscale::magicsock::DISCO_CALL_ME_MAYBE`, `proxy::tailscale::magicsock::DISCO_PING`, `proxy::tailscale::magicsock::DISCO_PONG`, `proxy::tailscale::magicsock::SYNTH_NET_PREFIX`, `proxy::tailscale::magicsock::SYNTH_PORT` | Tailscale `disco/disco.go` message codes (`Ping = 1`, `Pong = 2`, `CallMeMaybe = 3`) and synthetic internal ULA socket endpoint prefix `[fd7a:115c:a1e0:dead::*]:51820` used by gotatun peer routing. |
+| `platform::ebpf::abi::*` | Linux/Android `tc_bpfel.o` C ABI constants and sizes from `sing-ebpf/native/{abi.h,tc.bpf.c,tc_isolation.h}` and Linux `SO_COOKIE = 57`. |
+| `platform::ebpf::guard::*` | Android UID stride `100000` (`UserHandle.PER_USER_RANGE`) and first app UID `10000` (`Process.FIRST_APPLICATION_UID`). |
+| `platform::ebpf::netns::*` | Linux TC eBPF policy routing defaults: routing table `2027` and rule priority `8999` (`sing-ebpf/runtime/tc_routing.go:25-26`). |

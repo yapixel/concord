@@ -149,6 +149,7 @@ smoltcp = { version = "0.14", default-features = false }
 route_manager = "0.2.17"
 core-foundation = "0.10"
 rtnetlink = "0.24"
+aya = { version = "0.16", default-features = false }
 
 # Misc
 base64 = "0.22"

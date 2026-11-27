@@ -11,6 +11,7 @@ pub enum Service {
     Socks,
     Redir,
     TProxy,
+    Ebpf,
     Tun,
     Dns,
 }
@@ -45,6 +46,7 @@ impl ServiceFault {
 struct Slots {
     listeners: Vec<ServiceFault>,
     tun: Option<ServiceFault>,
+    ebpf: Option<ServiceFault>,
     dns: Option<ServiceFault>,
 }
 
@@ -65,6 +67,10 @@ impl Faults {
         self.with(|slots| slots.tun = fault);
     }
 
+    pub fn set_ebpf(&self, fault: Option<ServiceFault>) {
+        self.with(|slots| slots.ebpf = fault);
+    }
+
     pub fn set_dns(&self, fault: Option<ServiceFault>) {
         self.with(|slots| slots.dns = fault);
     }
@@ -79,6 +85,7 @@ impl Faults {
                 .listeners
                 .iter()
                 .chain(&slots.tun)
+                .chain(&slots.ebpf)
                 .chain(&slots.dns)
                 .cloned()
                 .collect()

@@ -2,6 +2,7 @@
 
 mod apply;
 mod dns_server;
+mod ebpf;
 mod engine;
 mod error;
 mod fake_ip_store;

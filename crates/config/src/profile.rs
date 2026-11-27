@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::Map;
 use crate::builtin::{self, is_builtin};
 use crate::dns::DnsConfig;
+use crate::ebpf::EbpfConfig;
 use crate::error::{ConfigError, Result};
 use crate::general::General;
 use crate::geox::GeoConfig;
@@ -48,6 +49,7 @@ pub struct Profile {
     pub general: General,
     pub dns: DnsConfig,
     pub tun: TunConfig,
+    pub ebpf: EbpfConfig,
     pub sniffer: SnifferConfig,
     pub hosts: HostsConfig,
     pub geo: GeoConfig,
@@ -89,6 +91,7 @@ impl Profile {
             general: General::default(),
             dns: DnsConfig::default(),
             tun: TunConfig::default(),
+            ebpf: EbpfConfig::default(),
             sniffer: SnifferConfig::default(),
             hosts: HostsConfig::default(),
             geo: GeoConfig::from_map(&Map::new()).unwrap_or(GeoConfig {
@@ -560,26 +563,15 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let (dns, dns_notes) =
         DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
     let tun = TunConfig::from_map(&raw.tun).map_err(|err| err.within("tun"))?;
+    let ebpf = EbpfConfig::from_map(&raw.ebpf).map_err(|err| err.within("ebpf"))?;
     let sniffer = SnifferConfig::from_map(&raw.sniffer).map_err(|err| err.within("sniffer"))?;
     let (ntp, ntp_notes) = NtpConfig::read(&raw.ntp)?;
-    let notes = [general_notes, dns_notes, ntp_notes].concat();
-    report.warn_ignored("", &notes);
+    report.warn_ignored("", &[general_notes, dns_notes, ntp_notes].concat());
     let geo = GeoConfig::from_map(&raw.geox_url)?;
     let hosts = parse_hosts(&raw.hosts, &mut report)?;
+    warn_dhcp_interfaces(&dns, &mut report);
 
     warn_ignored_sections(&raw, &mut report);
-    if dns.enable {
-        for (key, iface) in dns.dhcp_interfaces() {
-            report.warn(
-                "dhcp_as_system",
-                key,
-                format!(
-                    "dhcp://{iface} is treated as system://: no DHCP client runs and the \
-                     servers are not bound to {iface}"
-                ),
-            );
-        }
-    }
 
     let mut names = Names {
         known: builtin::names()
@@ -694,6 +686,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         general,
         dns,
         tun,
+        ebpf,
         sniffer,
         hosts: hosts_with_scripts(hosts, &mitm, &mut modules.list, &mut report),
         geo,
@@ -716,6 +709,22 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         tls: TlsConfig::from_map(&raw.tls),
         report,
     })
+}
+
+fn warn_dhcp_interfaces(dns: &DnsConfig, report: &mut LoadReport) {
+    if !dns.enable {
+        return;
+    }
+    for (key, iface) in dns.dhcp_interfaces() {
+        report.warn(
+            "dhcp_as_system",
+            key,
+            format!(
+                "dhcp://{iface} is treated as system://: no DHCP client runs and the \
+                 servers are not bound to {iface}"
+            ),
+        );
+    }
 }
 
 fn collect_dns_modes(dns: &DnsConfig, modes: &mut Vec<String>) {

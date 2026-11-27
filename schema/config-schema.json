@@ -37,6 +37,7 @@
     ],
     "t1": [
       "endpoints",
+      "ebpf",
       "modes",
       "redir-port",
       "tproxy-port",

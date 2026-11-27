@@ -11,6 +11,7 @@ pub enum InboundKind {
     Socks5,
     Redir,
     TProxy,
+    Ebpf,
     Tun,
     Inner,
 }
@@ -24,6 +25,7 @@ impl InboundKind {
             InboundKind::Socks5 => "Socks5",
             InboundKind::Redir => "Redir",
             InboundKind::TProxy => "TProxy",
+            InboundKind::Ebpf => "eBPF",
             InboundKind::Tun => "Tun",
             InboundKind::Inner => "Inner",
         }
@@ -38,6 +40,7 @@ impl InboundKind {
             InboundKind::Socks5 => "SOCKS5",
             InboundKind::Redir => "REDIR",
             InboundKind::TProxy => "TPROXY",
+            InboundKind::Ebpf => "EBPF",
             InboundKind::Tun => "TUN",
             InboundKind::Inner => "INNER",
         }
@@ -113,10 +116,12 @@ impl FlowMeta {
             InboundKind::Http | InboundKind::Https | InboundKind::Socks4 | InboundKind::Socks5 => {
                 self.inbound.addr
             }
-            InboundKind::Tun | InboundKind::Redir | InboundKind::TProxy => match &self.dst {
-                Address::Socket(addr) => Some(*addr),
-                Address::Domain(..) => None,
-            },
+            InboundKind::Tun | InboundKind::Redir | InboundKind::TProxy | InboundKind::Ebpf => {
+                match &self.dst {
+                    Address::Socket(addr) => Some(*addr),
+                    Address::Domain(..) => None,
+                }
+            }
             InboundKind::Inner => None,
         };
         addr.filter(|addr| !addr.ip().is_unspecified())

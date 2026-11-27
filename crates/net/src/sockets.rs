@@ -1,11 +1,14 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use concord_common::{BoxStream, CoreError, SockOpts, SocketFactory, io_error, ip4p_target};
+use concord_common::sync::lock;
+use concord_common::{
+    BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
+};
 use concord_platform::{
     IcmpSocket, Platform, bind_to_interface, enable_tfo, grow_udp_buffers, icmp_echo_socket,
     is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of, set_routing_mark,
@@ -18,6 +21,8 @@ use crate::held::Held;
 
 const DEFAULT_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
+type SelfBypassHook = Arc<dyn Fn(RawSocket) + Send + Sync>;
+
 /// The one place an outbound socket is created, so no path can skip the
 /// descriptor-pressure gate, `protect`, or the interface binding. A socket the platform cannot
 /// protect yet is held until `protect_held`.
@@ -26,6 +31,7 @@ pub struct Sockets {
     held: Arc<Held>,
     auto_detect_interface: AtomicBool,
     ip4p: AtomicBool,
+    self_bypass: StdMutex<Option<SelfBypassHook>>,
 }
 
 fn domain_of(ip: IpAddr) -> Domain {
@@ -50,6 +56,19 @@ impl Sockets {
             held: Arc::default(),
             auto_detect_interface: AtomicBool::new(false),
             ip4p: AtomicBool::new(false),
+            self_bypass: StdMutex::new(None),
+        }
+    }
+
+    /// Registers a callback (e.g. eBPF `SO_COOKIE` self-bypass map enrollment) invoked on every
+    /// outbound socket created through this factory.
+    pub fn set_self_bypass(&self, hook: Option<Arc<dyn Fn(RawSocket) + Send + Sync>>) {
+        *lock(&self.self_bypass) = hook;
+    }
+
+    pub fn register_raw_socket(&self, raw: RawSocket) {
+        if let Some(hook) = lock(&self.self_bypass).clone() {
+            hook(raw);
         }
     }
 
@@ -159,7 +178,9 @@ impl Sockets {
     }
 
     fn route(&self, socket: &Socket, opts: &SockOpts, dest: IpAddr) -> io::Result<()> {
-        self.held.guard(&*self.platform, raw_socket_of(socket));
+        let raw = raw_socket_of(socket);
+        self.held.guard(&*self.platform, raw);
+        self.register_raw_socket(raw);
         if let Some((name, index)) = self.resolve_interface(opts, dest)? {
             bind_to_interface(socket, &name, index, dest.is_ipv6())?;
         }

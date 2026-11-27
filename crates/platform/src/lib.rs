@@ -7,6 +7,7 @@ mod accept;
 mod certs;
 mod clock;
 mod cpus;
+pub mod ebpf;
 mod exhaustion;
 mod home;
 mod icmp;
@@ -52,6 +53,8 @@ pub use limits::{FdPressure, fd_limit, open_fd_count, raise_fd_limit};
 pub use mem::{release_free_memory, resident_memory};
 pub use native::NativePlatform;
 pub use netinfo::{interface_addrs, interface_by_name, parse_resolv_conf};
+#[cfg(unix)]
+pub use netinfo::{interface_addrs_of, interface_name_of};
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub use nosplice::SplicePipe;
 pub use observer::SocketObserver;
