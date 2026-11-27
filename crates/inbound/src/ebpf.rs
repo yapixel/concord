@@ -278,11 +278,14 @@ impl EbpfListener {
         }
     }
 
-    pub fn sync_network_state(&self, platform: &dyn Platform, excluded: &[String]) {
-        let rt = lock(&self.active_runtime).clone();
-        if let Some(rt) = rt {
-            rt.sync_network_state(platform, excluded);
-        }
+    /// `None` while no runtime runs; otherwise whether every interface is attached.
+    pub fn sync_network_state(
+        &self,
+        platform: &dyn Platform,
+        excluded: &[String],
+    ) -> Option<io::Result<()>> {
+        let rt = lock(&self.active_runtime).clone()?;
+        Some(rt.sync_network_state(platform, excluded))
     }
 }
 

@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::apply::{Applied, listen_spec};
 use crate::engine::Engine;
-use crate::faults::{Service, ServiceFault};
+use crate::faults::{Faults, Service, ServiceFault};
 
 const EBPF_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -152,17 +153,23 @@ impl Engine {
         let ebpf = Arc::clone(&self.ebpf);
         let platform = Arc::clone(&self.shared.platform);
         let excluded = self.ebpf_excluded_interfaces();
+        let faults = Arc::clone(&self.faults);
         self.own.with_stop(stop.clone()).spawn(async move {
             let mut interval = tokio::time::interval(EBPF_MAINTENANCE_INTERVAL);
             loop {
                 tokio::select! {
                     () = stop.cancelled() => break,
                     _ = interval.tick() => {
-                        ebpf.sync_network_state(&*platform, &excluded);
+                        let synced = ebpf.sync_network_state(&*platform, &excluded);
+                        record_sync(&faults, synced);
                     }
                 }
             }
         });
+    }
+
+    pub(crate) fn note_ebpf_sync(&self, synced: Option<io::Result<()>>) {
+        record_sync(&self.faults, synced);
     }
 
     pub(crate) fn ebpf_excluded_interfaces(&self) -> Vec<String> {
@@ -173,5 +180,24 @@ impl Engine {
             excluded.push(tun.device.clone());
         }
         excluded
+    }
+}
+
+/// A network change the runtime could not attach to leaves that interface's traffic direct,
+/// so it is reported like a failed start until a later sync attaches it.
+fn record_sync(faults: &Faults, synced: Option<io::Result<()>>) {
+    match synced {
+        None => {}
+        Some(Ok(())) => faults.set_ebpf(None),
+        Some(Err(err)) => {
+            let message = format!("eBPF TC attach after a network change failed: {err}");
+            tracing::warn!("{message}");
+            faults.set_ebpf(Some(ServiceFault {
+                service: Service::Ebpf,
+                address: String::new(),
+                kind: err.kind(),
+                message,
+            }));
+        }
     }
 }
