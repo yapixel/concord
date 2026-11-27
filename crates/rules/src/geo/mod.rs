@@ -17,6 +17,7 @@ use prost::Message;
 pub use dat::SiteMatcher;
 pub use mmdb::AsnRecord;
 
+use concord_common::addr::unmap;
 use mmdb::{AsnDb, IpDb, Source};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -320,13 +321,6 @@ fn decode_error(path: &Path, base: &str) -> GeoError {
 
 fn read_to_heap(path: &Path) -> std::io::Result<Box<dyn AsRef<[u8]> + Send + Sync>> {
     std::fs::read(path).map(|bytes| Box::new(bytes) as Box<dyn AsRef<[u8]> + Send + Sync>)
-}
-
-fn unmap(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        IpAddr::V4(_) => ip,
-    }
 }
 
 /// An IPv4-mapped address is judged as its IPv4 form, except that it is never "unspecified".

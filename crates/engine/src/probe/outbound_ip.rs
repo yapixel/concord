@@ -13,6 +13,7 @@ use super::ctx::{Ctx, ProbeError, Stop};
 use super::fetch::ProbeRequest;
 use super::hits::{HitRecorder, RouteHit, resolve_exit, with_hit};
 use super::{BROWSER_USER_AGENT, DEFAULT_PROBE_TIMEOUT, LookupClaim, Prober, timeout_from_millis};
+use concord_common::addr::unmap;
 
 const STAGGER: Duration = Duration::from_millis(800);
 const MAX_BODY: usize = 4096;
@@ -202,13 +203,6 @@ pub(super) fn mentions_ip(body: &str) -> bool {
         .filter_map(|token| token.parse::<IpAddr>().ok())
         .map(unmap)
         .any(is_public)
-}
-
-fn unmap(addr: IpAddr) -> IpAddr {
-    match addr {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(addr, IpAddr::V4),
-        IpAddr::V4(_) => addr,
-    }
 }
 
 /// Global unicast the way Go defines it, minus private, ULA and the RFC 6598

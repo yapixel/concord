@@ -13,6 +13,7 @@ use super::quic::QuicSniffer;
 use super::skip_list::{FAILURES_BEFORE_SKIP, SkipKey, SkipList};
 use super::tls::TlsSniffer;
 use super::{DomainMatch, IpMatch};
+use concord_common::addr::unmap;
 
 /// Bounds the per-connection read-ahead: it covers the HTTP/2 preface and
 /// several default-sized frames while keeping lengths read from untrusted
@@ -112,13 +113,6 @@ pub(super) struct Policy {
     skip_dst: Vec<Arc<dyn IpMatch>>,
     force_dns_mapping: bool,
     parse_pure_ip: bool,
-}
-
-fn unmap(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
-        IpAddr::V4(_) => ip,
-    }
 }
 
 impl Policy {
