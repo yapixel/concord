@@ -30,6 +30,7 @@ impl Platform for Owners {
             uid: None,
             name: "curl".to_string(),
             path: "/usr/bin/curl".to_string(),
+            packages: Vec::new(),
         })
     }
 

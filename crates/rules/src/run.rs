@@ -105,8 +105,7 @@ impl<'p> Run<'p> {
             let mut ev = Ev::new(
                 flow,
                 state,
-                ctx.geo,
-                ctx.dscp,
+                ctx,
                 std::mem::take(&mut self.replay),
                 std::mem::take(&mut self.observed),
             );

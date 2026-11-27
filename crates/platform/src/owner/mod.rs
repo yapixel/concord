@@ -1,7 +1,9 @@
 #[cfg(target_os = "macos")]
 mod darwin;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
+#[cfg(any(target_os = "android", test))]
+pub mod android_pkg;
 #[cfg(any(windows, test))]
 #[cfg_attr(
     not(windows),
@@ -20,15 +22,15 @@ use concord_common::{Network, ProcessInfo};
 /// (`rules/common/uid.go::NewUid`).
 pub const READS_UID: bool = cfg!(any(target_os = "linux", target_os = "android"));
 
-/// Blocking table scan, and `None` on Android where only the embedding app can answer.
+/// Blocking table scan.
 pub fn find_owner_blocking(network: Network, src: SocketAddr) -> Option<ProcessInfo> {
     #[cfg(target_os = "macos")]
     return darwin::find(network, src);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     return linux::find(network, src);
     #[cfg(windows)]
     return windows::find(network, src);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android", windows)))]
     {
         let _ = (network, src);
         None

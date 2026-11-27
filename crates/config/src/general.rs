@@ -59,6 +59,8 @@ pub struct General {
     pub authentication: Vec<Credential>,
     pub skip_auth_prefixes: Vec<IpCidr>,
     pub mode: TunnelMode,
+    pub custom_mode: Option<String>,
+    pub modes: Vec<String>,
     pub log_level: LogLevel,
     pub ipv6: bool,
     pub tcp_concurrent: bool,
@@ -92,6 +94,8 @@ impl Default for General {
             authentication: Vec::new(),
             skip_auth_prefixes: Vec::new(),
             mode: TunnelMode::Rule,
+            custom_mode: None,
+            modes: Vec::new(),
             log_level: LogLevel::Info,
             ipv6: true,
             tcp_concurrent: false,
@@ -169,8 +173,34 @@ impl General {
             general.lan_allowed_ips = prefixes(&mut f, "lan-allowed-ips")?;
         }
         general.lan_disallowed_ips = prefixes(&mut f, "lan-disallowed-ips")?;
+        for mode in f.strings("modes")? {
+            let trimmed = mode.trim();
+            if trimmed.is_empty()
+                || TunnelMode::parse(trimmed).is_some()
+                || general
+                    .modes
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                continue;
+            }
+            general.modes.push(trimmed.to_string());
+        }
         if let Some(mode) = f.opt_string("mode")? {
-            general.mode = choice(mode, TunnelMode::parse, "mode", "mode")?;
+            if let Some(builtin) = TunnelMode::parse(&mode) {
+                general.mode = builtin;
+                general.custom_mode = None;
+            } else if let Some(canonical) = general
+                .modes
+                .iter()
+                .find(|candidate| candidate.eq_ignore_ascii_case(&mode))
+                .cloned()
+            {
+                general.mode = TunnelMode::Rule;
+                general.custom_mode = Some(canonical);
+            } else {
+                return Err(ConfigError::new(format!("mode: invalid mode \"{mode}\"")));
+            }
         }
         if let Some(level) = f.opt_string("log-level")? {
             general.log_level = choice(level, LogLevel::parse, "log-level", "log level")?;

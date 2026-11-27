@@ -159,17 +159,25 @@ impl OwnerCache {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LiveOptions {
     pub mode: TunnelMode,
+    pub custom_mode: Option<Arc<str>>,
     pub find_process_mode: FindProcessMode,
     pub udp_timeout: Duration,
+}
+
+impl LiveOptions {
+    pub fn clash_mode(&self) -> &str {
+        self.mode.active_name(self.custom_mode.as_deref())
+    }
 }
 
 impl Default for LiveOptions {
     fn default() -> Self {
         LiveOptions {
             mode: TunnelMode::Rule,
+            custom_mode: None,
             find_process_mode: FindProcessMode::Off,
             udp_timeout: DEFAULT_UDP_TIMEOUT,
         }
@@ -202,7 +210,7 @@ pub(crate) struct Inner {
 
 impl Inner {
     pub fn live(&self) -> LiveOptions {
-        **self.live.load()
+        self.live.load().as_ref().clone()
     }
 
     pub fn runtime_for(&self, kind: InboundKind) -> Option<Arc<Runtime>> {
@@ -431,6 +439,7 @@ mod owner_cache_tests {
             uid: None,
             name: "app".to_string(),
             path: String::new(),
+            packages: Vec::new(),
         })
     }
 

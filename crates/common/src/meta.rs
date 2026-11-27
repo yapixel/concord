@@ -49,6 +49,7 @@ pub struct InboundInfo {
     pub kind: InboundKind,
     pub name: Arc<str>,
     pub addr: Option<SocketAddr>,
+    pub ingress_iface: Option<Arc<str>>,
     pub user: Option<Arc<str>>,
     /// The host's own request, as its credential on a proxy listener proved.
     pub host: bool,
@@ -62,6 +63,7 @@ impl InboundInfo {
             kind,
             name: Arc::from(""),
             addr: None,
+            ingress_iface: None,
             user: None,
             host: false,
             user_agent: None,
@@ -126,6 +128,7 @@ pub struct ProcessInfo {
     pub uid: Option<u32>,
     pub name: String,
     pub path: String,
+    pub packages: Vec<String>,
 }
 
 /// What a process lookup and a TUN flow are keyed on.

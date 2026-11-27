@@ -17,14 +17,23 @@ pub(super) fn checked_rules(
     modules: &mut Modules,
     ctx: &RuleContext<'_>,
     report: &mut LoadReport,
+    modes: &mut Vec<String>,
 ) -> Result<(RuleLines, IndexMap<String, Vec<RuleDef>>)> {
-    each_checked_rule(rules.iter(), source_lines, "rules", ctx, report, drop)?;
+    each_checked_rule(rules.iter(), source_lines, "rules", ctx, report, modes, drop)?;
     let module_ctx = RuleContext {
         refuse_unknown_scripts: true,
         ..*ctx
     };
     let rules = modules.ahead(rules, |line| {
-        each_checked_rule([line].into_iter(), &[], "rules", &module_ctx, report, drop)
+        each_checked_rule(
+            [line].into_iter(),
+            &[],
+            "rules",
+            &module_ctx,
+            report,
+            modes,
+            drop,
+        )
     });
     let mut sub_rules = IndexMap::with_capacity(ctx.sub_rules.len());
     for (name, lines) in ctx.sub_rules {
@@ -35,6 +44,7 @@ pub(super) fn checked_rules(
             &format!("sub-rules[{name}]"),
             ctx,
             report,
+            modes,
             |rule| defs.push(rule),
         )?;
         sub_rules.insert(name.clone(), defs);
@@ -109,6 +119,7 @@ fn each_checked_rule<'a>(
     format: &str,
     ctx: &RuleContext<'_>,
     report: &mut LoadReport,
+    modes: &mut Vec<String>,
     mut keep: impl FnMut(RuleDef),
 ) -> Result<()> {
     let mut types: Vec<&'static str> = Vec::new();
@@ -156,6 +167,17 @@ fn each_checked_rule<'a>(
             .find(|name| !ctx.rule_providers.contains(name))
         {
             return Err(fail(&format!("rule set [{missing}] not found")));
+        }
+        let mut rule_modes = Vec::new();
+        rule.cond.clash_modes(&mut rule_modes);
+        for name in rule_modes {
+            let trimmed = name.trim();
+            if !trimmed.is_empty()
+                && concord_common::TunnelMode::parse(trimmed).is_none()
+                && !modes.iter().any(|m| m.eq_ignore_ascii_case(trimmed))
+            {
+                modes.push(trimmed.to_string());
+            }
         }
         let mut scripts = Vec::new();
         rule.cond.scripts(&mut scripts);

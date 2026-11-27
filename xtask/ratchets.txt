@@ -6,18 +6,17 @@ file-lines crates/proxy/src/vmess/crypto.rs 807
 file-lines crates/tls/src/record.rs 989
 file-lines tools/bench/src/load.rs 1105
 file-lines tools/bench/src/runner.rs 869 raised from 852: the rig starts, watches and stops one OpenVPN server per openvpn case, and builds its cases in build_cases
-fn-lines crates/config/src/profile.rs::load_raw 180
+fn-lines crates/config/src/profile.rs::load_raw 164
 fn-lines crates/config/src/profile.rs::resolve_groups 144 raised from 142: a group in `use` and GLOBAL as a member are refused at load, as mihomo does
-fn-lines crates/config/src/rule.rs::build_cond 125
 fn-lines crates/config/src/share_link/decode.rs::decode_line 294
 fn-lines crates/config/src/share_link/decode.rs::decode_vmess 172
 fn-lines crates/config/src/share_link/decode.rs::v_share_link 148
-fn-lines crates/dns/src/build.rs::Resolver::new 149
+fn-lines crates/dns/src/build.rs::Resolver::new 148
 fn-lines crates/net/src/relay.rs::Half::poll 175
 fn-lines crates/proxy/src/link.rs::build_link 150
-fn-lines crates/rules/src/compile.rs::node_for_cond 171 raised from 158: deferred ASN rules, REMATCH-NAME, and URL-REGEX and USER-AGENT compilation; back down when metadata predicates leave node_for_cond
-fn-lines crates/rules/src/eval.rs::Ev::eval 151 raised from 132: deferred ASN negation, REMATCH-NAME evaluation, and the dispatch to the HTTP rules; back down when metadata predicates leave eval
-fn-lines crates/rules/src/run.rs::Run::step 126
+fn-lines crates/rules/src/compile.rs::node_for_cond 173 raised from 158: deferred ASN rules, REMATCH-NAME, CLASH-MODE, IN-IF, PACKAGE-NAME, WIFI-SSID, and URL-REGEX and USER-AGENT compilation; back down when metadata predicates leave node_for_cond
+fn-lines crates/rules/src/eval.rs::Ev::eval 144 raised from 132: deferred ASN negation, REMATCH-NAME evaluation, and the dispatch to the HTTP rules; back down when metadata predicates leave eval
+fn-lines crates/rules/src/run.rs::Run::step 125
 fn-lines crates/tls/src/reality/handshake.rs::RealityClient::run 175 raised from 173: native JLS authentication failure skips the browser fallback; back down to 120 when handshake result and fallback handling leave run
 fn-lines crates/tls/src/reality/hello.rs::build_client_hello 217 raised from 212: native JLS encodes the Go certificate signature-algorithms extension; back down to 120 when extension encoding moves into its own functions
 fn-lines crates/transport/src/gun/frame.rs::Read::poll_read 130

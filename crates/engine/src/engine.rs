@@ -396,10 +396,17 @@ impl Engine {
         self.warnings.store(Arc::new(warnings));
         self.shared.tunnel.set_live(LiveOptions {
             mode: applied.general.mode,
+            custom_mode: applied.general.custom_mode.as_deref().map(Arc::from),
             find_process_mode: applied.general.find_process_mode,
             ..LiveOptions::default()
         });
         let resolver = runtime.dns.clone();
+        resolver.set_clash_mode(
+            applied
+                .general
+                .mode
+                .active_name(applied.general.custom_mode.as_deref()),
+        );
         let system_dns = lock(&self.system_dns).clone();
         if let Some(servers) = system_dns {
             resolver.set_system_servers(servers);

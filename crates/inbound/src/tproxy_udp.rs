@@ -86,6 +86,7 @@ impl Table {
             kind: InboundKind::TProxy,
             name: self.ctx.name.clone(),
             addr: local,
+            ingress_iface: None,
             user: None,
             host: false,
             user_agent: None,

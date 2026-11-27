@@ -374,6 +374,16 @@ pub fn configs(state: &GeneralState) -> Value {
         "keep-alive-interval": state.keep_alive_interval,
         "disable-keep-alive": state.disable_keep_alive,
     });
+    if !state.modes.is_empty() {
+        let mut modes = state.modes.clone();
+        for builtin in ["Rule", "Global", "Direct"] {
+            if !modes.iter().any(|m| m.eq_ignore_ascii_case(builtin)) {
+                modes.push(builtin.to_string());
+            }
+        }
+        general["modes"] = json!(modes);
+        general["mode-list"] = json!(modes);
+    }
     if state.tun.mtu != 0 {
         general["tun"]["mtu"] = json!(state.tun.mtu);
     }

@@ -73,6 +73,8 @@ pub struct GeneralView {
     pub users: Vec<String>,
     pub skip_auth_prefixes: Vec<String>,
     pub mode: TunnelMode,
+    pub custom_mode: Option<String>,
+    pub modes: Vec<String>,
     pub log_level: LogLevel,
     pub ipv6: bool,
     pub tcp_concurrent: bool,

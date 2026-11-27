@@ -311,8 +311,19 @@ pub fn state_event(change: StateChange) -> CoreEvent {
 }
 
 fn general_change(change: EngineChange) -> GeneralChange {
+    let mode = match change.custom_mode {
+        Some(Some(custom)) => Some(custom),
+        Some(None) => Some(
+            change
+                .mode
+                .unwrap_or(concord_common::TunnelMode::Rule)
+                .as_str()
+                .to_string(),
+        ),
+        None => change.mode.map(|mode| mode.as_str().to_string()),
+    };
     GeneralChange {
-        mode: change.mode.map(|mode| mode.as_str().to_string()),
+        mode,
         log_level: change.log_level.map(log_level),
         allow_lan: change.allow_lan,
         ipv6: change.ipv6,
@@ -346,7 +357,10 @@ pub fn general_state(view: GeneralView) -> GeneralState {
         lan_disallowed_ips: view.lan_disallowed_ips,
         authentication: view.users,
         skip_auth_prefixes: view.skip_auth_prefixes,
-        mode: view.mode.as_str().to_string(),
+        mode: view
+            .custom_mode
+            .unwrap_or_else(|| view.mode.as_str().to_string()),
+        modes: view.modes,
         log_level: log_level(view.log_level),
         ipv6: view.ipv6,
         tcp_concurrent: view.tcp_concurrent,

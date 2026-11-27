@@ -57,6 +57,8 @@ pub struct Demands {
     pub process: bool,
     /// Some rule reads an HTTP request: URL-REGEX or USER-AGENT.
     pub http: bool,
+    /// Some rule checks WIFI-SSID.
+    pub wifi: bool,
 }
 
 impl Demands {
@@ -66,6 +68,7 @@ impl Demands {
         self.resolve_ip |= other.resolve_ip;
         self.process |= other.process;
         self.http |= other.http;
+        self.wifi |= other.wifi;
     }
 }
 
@@ -73,11 +76,18 @@ impl Demands {
 pub struct MatchCtx<'a> {
     pub geo: &'a GeoStore,
     pub dscp: u8,
+    pub clash_mode: &'a str,
+    pub wifi_ssid: Option<&'a str>,
 }
 
 impl<'a> MatchCtx<'a> {
     pub fn new(geo: &'a GeoStore) -> Self {
-        MatchCtx { geo, dscp: 0 }
+        MatchCtx {
+            geo,
+            dscp: 0,
+            clash_mode: "rule",
+            wifi_ssid: None,
+        }
     }
 }
 

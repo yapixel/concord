@@ -64,7 +64,11 @@ pub enum Cond {
     InType(Vec<String>),
     InUser(Vec<String>),
     InName(Vec<String>),
+    InIf(Vec<String>),
     RematchName(Vec<String>),
+    ClashMode(Vec<String>),
+    PackageName(Vec<String>),
+    WifiSsid(Vec<String>),
     /// Matched against an HTTP request's full URL; a flow whose requests the MITM engine
     /// does not read leaves it undecided.
     UrlRegex(String),
@@ -123,7 +127,11 @@ impl Cond {
             Cond::InType(_) => "IN-TYPE",
             Cond::InUser(_) => "IN-USER",
             Cond::InName(_) => "IN-NAME",
+            Cond::InIf(_) => "IN-IF",
             Cond::RematchName(_) => "REMATCH-NAME",
+            Cond::ClashMode(_) => "CLASH-MODE",
+            Cond::PackageName(_) => "PACKAGE-NAME",
+            Cond::WifiSsid(_) => "WIFI-SSID",
             Cond::UrlRegex(_) => "URL-REGEX",
             Cond::UserAgent(_) => "USER-AGENT",
             Cond::And(_) => "AND",
@@ -153,6 +161,16 @@ impl Cond {
             Cond::And(items) | Cond::Or(items) => items.iter().for_each(|c| c.scripts(out)),
             Cond::Not(inner) | Cond::SubRule(inner) => inner.scripts(out),
             Cond::Flagged { cond, .. } => cond.scripts(out),
+            _ => {}
+        }
+    }
+
+    pub fn clash_modes<'a>(&'a self, out: &mut Vec<&'a str>) {
+        match self {
+            Cond::ClashMode(items) => out.extend(items.iter().map(String::as_str)),
+            Cond::And(items) | Cond::Or(items) => items.iter().for_each(|c| c.clash_modes(out)),
+            Cond::Not(inner) | Cond::SubRule(inner) => inner.clash_modes(out),
+            Cond::Flagged { cond, .. } => cond.clash_modes(out),
             _ => {}
         }
     }
@@ -280,7 +298,11 @@ pub const T1_RULE_TYPES: &[&str] = &[
     "DOMAIN-WILDCARD",
     "DSCP",
     "IN-NAME",
+    "IN-IF",
     "REMATCH-NAME",
+    "CLASH-MODE",
+    "PACKAGE-NAME",
+    "WIFI-SSID",
     "URL-REGEX",
     "USER-AGENT",
     "SCRIPT",
@@ -552,24 +574,7 @@ fn build_cond(parts: &Parts) -> Result<(Cond, bool, bool)> {
                 return Err(ConfigError::new("unsupported network type, only TCP/UDP"));
             }
         },
-        "UID" => {
-            let ranges = parse_unsigned_ranges(payload, u64::from(u32::MAX))
-                .map_err(|err| ConfigError::new(format!("payloadRule error, {}", err.message)))?;
-            if ranges.is_empty() {
-                return Err(payload_error());
-            }
-            Cond::Uid(
-                ranges
-                    .into_iter()
-                    .filter_map(|(start, end)| {
-                        Some(UidRange {
-                            start: u32::try_from(start).ok()?,
-                            end: u32::try_from(end).ok()?,
-                        })
-                    })
-                    .collect(),
-            )
-        }
+        "UID" => uid_cond(payload)?,
         "IN-TYPE" => {
             let items = slash_list(payload, "in type")?;
             for item in &items {
@@ -581,7 +586,11 @@ fn build_cond(parts: &Parts) -> Result<(Cond, bool, bool)> {
         }
         "IN-USER" => Cond::InUser(slash_list(payload, "in user")?),
         "IN-NAME" => Cond::InName(slash_list(payload, "in name")?),
+        "IN-IF" => Cond::InIf(slash_list(payload, "in interface")?),
         "REMATCH-NAME" => Cond::RematchName(slash_list(payload, "rematch name")?),
+        "CLASH-MODE" => Cond::ClashMode(slash_list(payload, "clash mode")?),
+        "PACKAGE-NAME" => Cond::PackageName(slash_list(payload, "package name")?),
+        "WIFI-SSID" => Cond::WifiSsid(slash_list(payload, "wifi ssid")?),
         "URL-REGEX" => {
             crate::mitm::check_pattern(payload).map_err(|err| ConfigError::new(err.to_string()))?;
             Cond::UrlRegex(owned())
@@ -605,6 +614,25 @@ fn build_cond(parts: &Parts) -> Result<(Cond, bool, bool)> {
         }
     };
     Ok((cond, src, no_resolve))
+}
+
+fn uid_cond(payload: &str) -> Result<Cond> {
+    let ranges = parse_unsigned_ranges(payload, u64::from(u32::MAX))
+        .map_err(|err| ConfigError::new(format!("payloadRule error, {}", err.message)))?;
+    if ranges.is_empty() {
+        return Err(payload_error());
+    }
+    Ok(Cond::Uid(
+        ranges
+            .into_iter()
+            .filter_map(|(start, end)| {
+                Some(UidRange {
+                    start: u32::try_from(start).ok()?,
+                    end: u32::try_from(end).ok()?,
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn only_one(mut inner: Vec<Cond>, what: &str) -> Result<Box<Cond>> {
@@ -940,6 +968,6 @@ mod tests {
 
     #[test]
     fn thirty_nine_types_are_known() {
-        assert_eq!(rule_type_names().count(), 40);
+        assert_eq!(rule_type_names().count(), 44);
     }
 }

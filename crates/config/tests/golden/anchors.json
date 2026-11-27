@@ -32,6 +32,7 @@
   "proxy-providers": null,
   "rule-providers": null,
   "sub-rules": null,
+  "endpoints": [],
   "proxies": [
     {
       "name": "anchored-one",

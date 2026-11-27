@@ -150,3 +150,37 @@ proxy-groups:
     assert!(gone.all.as_ref().unwrap().is_empty());
     assert_eq!(gone.now.as_deref(), Some("ts"));
 }
+
+#[tokio::test]
+async fn endpoints_are_excluded_from_proxy_views_and_global_but_routable() {
+    let rig = Rig::new(
+        "endpoints:
+  - {tag: ts-ep, type: tailscale}
+proxies:
+  - {name: a, type: socks5, server: 127.0.0.1, port: 1}
+proxy-groups:
+  - {name: sel, type: select, include-all-proxies: true}
+",
+    );
+    let views = rig.out.views();
+    assert!(!views.proxies.iter().any(|(name, _)| name.as_ref() == "ts-ep"));
+    assert!(!views.all.iter().any(|name| name.as_ref() == "ts-ep"));
+    assert!(
+        !group(&rig, "GLOBAL")
+            .all
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|name| name.as_ref() == "ts-ep")
+    );
+    assert!(
+        !group(&rig, "sel")
+            .all
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|name| name.as_ref() == "ts-ep")
+    );
+    assert!(rig.out.node("ts-ep").is_some());
+    assert_eq!(rig.out.endpoints().iter().map(|s| s.as_ref()).collect::<Vec<_>>(), ["ts-ep"]);
+}

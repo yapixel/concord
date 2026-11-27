@@ -14,9 +14,35 @@ const MAX_AGE: Duration = Duration::from_secs(20);
 
 /// One reading of the interfaces and the default route. A dial answers from it: reading
 /// them live dumps the kernel's interface, address and route tables on every connection.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let (p, t) = (pattern.as_bytes(), text.as_bytes());
+    let (mut pi, mut ti, mut star, mut matched) = (0usize, 0usize, None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p.get(pi) == Some(&b'?') || p.get(pi) == t.get(ti)) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p.get(pi) == Some(&b'*') {
+            star = Some(pi);
+            matched = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            matched += 1;
+            ti = matched;
+        } else {
+            return false;
+        }
+    }
+    while p.get(pi) == Some(&b'*') {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 pub struct Tables {
     subnets: Vec<Subnet>,
     interfaces: Vec<InterfaceInfo>,
+    up_names: Vec<String>,
     local: Vec<IpAddr>,
     default: Option<InterfaceInfo>,
     excluded: Vec<String>,
@@ -26,11 +52,15 @@ impl Tables {
     #[cfg(unix)]
     pub fn read(excluded: &[String]) -> Self {
         let mut subnets = Vec::new();
+        let mut up_names: Vec<String> = Vec::new();
         let mut local = Vec::new();
         let mut named: Vec<(String, Vec<IpAddr>)> = Vec::new();
         super::ifaces::walk(|name, flags, addr, prefix| {
             let name = name.to_string_lossy();
             if flags & libc::IFF_UP as u32 != 0 {
+                if !up_names.iter().any(|known| known == name.as_ref()) {
+                    up_names.push(name.to_string());
+                }
                 subnets.push(Subnet {
                     name: name.to_string(),
                     addr,
@@ -56,6 +86,7 @@ impl Tables {
         Self {
             subnets,
             interfaces,
+            up_names,
             local,
             default: super::default_interface(excluded),
             excluded: excluded.to_vec(),
@@ -65,9 +96,15 @@ impl Tables {
     #[cfg(windows)]
     pub fn read(excluded: &[String]) -> Self {
         let adapters = super::win::adapters();
+        let up_names = adapters
+            .iter()
+            .filter(|adapter| adapter.up)
+            .map(|adapter| adapter.info.name.to_string())
+            .collect();
         Self {
             subnets: super::win::subnets(&adapters),
             interfaces: adapters.into_iter().map(|adapter| adapter.info).collect(),
+            up_names,
             local: super::win::local_addrs(),
             default: super::default_interface(excluded),
             excluded: excluded.to_vec(),
@@ -79,6 +116,7 @@ impl Tables {
         Self {
             subnets: Vec::new(),
             interfaces: Vec::new(),
+            up_names: Vec::new(),
             local: Vec::new(),
             default: None,
             excluded: excluded.to_vec(),
@@ -87,6 +125,22 @@ impl Tables {
 
     /// An interface without an address is missing from the table, so it is looked up live.
     pub fn by_name(&self, name: &str) -> Option<InterfaceInfo> {
+        if name.contains(['*', '?']) {
+            let mut candidates: Vec<&InterfaceInfo> = self
+                .interfaces
+                .iter()
+                .filter(|info| {
+                    self.up_names.iter().any(|up| up == &*info.name)
+                        && wildcard_match(name, &info.name)
+                })
+                .collect();
+            candidates.sort_by(|a, b| a.name.cmp(&b.name));
+            return candidates
+                .into_iter()
+                .next()
+                .cloned()
+                .or_else(|| super::interface_by_name(name));
+        }
         self.interfaces
             .iter()
             .find(|info| &*info.name == name)
@@ -179,10 +233,24 @@ mod tests {
                 prefix: 24,
             }],
             interfaces: vec![info("eth0", 2, "192.168.1.5"), info("wlan0", 3, "10.0.0.7")],
+            up_names: vec!["eth0".into(), "wlan0".into()],
             local: vec!["192.168.1.5".parse().unwrap(), "10.0.0.7".parse().unwrap()],
             default: Some(info("wlan0", 3, "10.0.0.7")),
             excluded: excluded.iter().map(|name| name.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn wildcard_interface_matches_up_interface_deterministically() {
+        let mut tables = sample(&[]);
+        tables.interfaces.push(info("ipsec199", 9, "100.71.206.200"));
+        tables.interfaces.push(info("ipsec200", 10, "100.71.206.201"));
+        tables.up_names.push("ipsec200".into());
+        tables.up_names.push("ipsec199".into());
+        assert_eq!(
+            tables.by_name("ipsec*").map(|i| (i.name.to_string(), i.index)),
+            Some(("ipsec199".to_string(), 9))
+        );
     }
 
     #[test]

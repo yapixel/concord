@@ -232,6 +232,7 @@ fn dispatch(
         kind: InboundKind::Socks5,
         name: ctx.name.clone(),
         addr: local,
+        ingress_iface: None,
         user,
         host: false,
         user_agent: None,

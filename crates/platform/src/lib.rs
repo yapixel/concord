@@ -115,6 +115,11 @@ pub trait Platform: Send + Sync + 'static {
     /// Interfaces that never count as the default one, such as the TUN device.
     fn set_excluded_interfaces(&self, _names: Vec<String>) {}
 
+    /// The active Wi-Fi SSID for `WIFI-SSID` rules, if connected.
+    fn wifi_ssid(&self) -> Option<String> {
+        None
+    }
+
     /// The host saw the network change: interfaces and routes read before are stale.
     fn network_changed(&self) {}
 }

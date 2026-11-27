@@ -54,10 +54,8 @@ impl Engine {
                 .store(enabled, Ordering::Relaxed);
         }
         let (mut moved, mut reset) = (false, false);
-        if let Some(mode) = request.mode.as_deref().and_then(TunnelMode::parse) {
-            moved = general.mode != mode;
-            general.mode = mode;
-            live.mode = mode;
+        if let Some(ref text) = request.mode {
+            moved = apply_mode(general, &mut live, text)?;
         }
         if let Some(level) = request
             .log_level
@@ -70,9 +68,11 @@ impl Engine {
             reset = general.ipv6 != enabled;
             general.ipv6 = enabled;
         }
+        let clash_mode = live.clash_mode().to_string();
         self.shared.tunnel.set_live(live);
         if let Some(runtime) = self.runtime() {
             runtime.dns.set_ipv6(general.ipv6);
+            runtime.dns.set_clash_mode(&clash_mode);
             runtime
                 .outbounds
                 .set_dial_flags(general.tcp_concurrent, general.ipv6);
@@ -161,6 +161,7 @@ impl Engine {
 /// What `update` can change that a host keeps, so a patch reports only what moved.
 struct Settled {
     mode: TunnelMode,
+    custom_mode: Option<String>,
     log_level: LogLevel,
     allow_lan: bool,
     ipv6: bool,
@@ -182,6 +183,7 @@ impl Settled {
         let general = &applied.general;
         Settled {
             mode: general.mode,
+            custom_mode: general.custom_mode.clone(),
             log_level: general.log_level,
             allow_lan: general.allow_lan,
             ipv6: general.ipv6,
@@ -205,6 +207,7 @@ impl Settled {
         }
         GeneralChange {
             mode: moved(&self.mode, &after.mode),
+            custom_mode: moved(&self.custom_mode, &after.custom_mode),
             log_level: moved(&self.log_level, &after.log_level),
             allow_lan: moved(&self.allow_lan, &after.allow_lan),
             ipv6: moved(&self.ipv6, &after.ipv6),
@@ -228,4 +231,34 @@ fn geox_url_of(urls: &GeoUrls) -> BTreeMap<String, String> {
         .into_iter()
         .map(|(key, url)| (key.to_string(), url.to_string()))
         .collect()
+}
+
+fn apply_mode(
+    general: &mut General,
+    live: &mut concord_tunnel::LiveOptions,
+    text: &str,
+) -> Result<bool, Failure> {
+    if let Some(mode) = TunnelMode::parse(text) {
+        let moved = general.mode != mode || general.custom_mode.is_some();
+        general.mode = mode;
+        general.custom_mode = None;
+        live.mode = mode;
+        live.custom_mode = None;
+        return Ok(moved);
+    }
+    if let Some(canonical) = general
+        .modes
+        .iter()
+        .find(|candidate| candidate.eq_ignore_ascii_case(text))
+        .cloned()
+    {
+        let moved = general.mode != TunnelMode::Rule
+            || general.custom_mode.as_deref() != Some(canonical.as_str());
+        general.mode = TunnelMode::Rule;
+        general.custom_mode = Some(canonical.clone());
+        live.mode = TunnelMode::Rule;
+        live.custom_mode = Some(Arc::from(canonical.as_str()));
+        return Ok(moved);
+    }
+    Err(Failure::core(format!("unknown mode: {text}")))
 }

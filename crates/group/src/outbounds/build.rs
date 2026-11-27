@@ -342,6 +342,7 @@ impl Outbounds {
             }
             node_order.push(name);
         }
+        let endpoint_order = insert_endpoints(profile, &*factory, &mut table)?;
         let profile: &Profile = profile;
         for item in profile
             .quarantined
@@ -389,6 +390,7 @@ impl Outbounds {
                 groups,
                 builtin_global: profile.groups.iter().any(|def| def.builtin_global),
                 node_order,
+                endpoint_order,
                 providers,
                 checks,
                 supervisor: Mutex::new(Supervisor::default()),
@@ -401,9 +403,48 @@ impl Outbounds {
                 owner.bind(Arc::downgrade(&outbounds));
             }
         }
+        let initial_env = outbounds.env();
+        for name in &outbounds.endpoint_order {
+            if let Some(Entry::Leaf(leaf)) = outbounds.table.get(name) {
+                leaf.outbound().start_endpoint(&initial_env);
+            }
+        }
         *lock(&outbounds.last_picks) = outbounds.pick_snapshot();
         Ok(outbounds)
     }
+}
+
+fn insert_endpoints(
+    profile: &mut Profile,
+    factory: &dyn crate::deps::NodeFactory,
+    table: &mut HashMap<Arc<str>, Entry>,
+) -> Result<Vec<Arc<str>>, GroupError> {
+    let mut endpoint_order = Vec::with_capacity(profile.endpoints.len());
+    for def in std::mem::take(&mut profile.endpoints) {
+        let name: Arc<str> = Arc::from(def.name.as_str());
+        if table.contains_key(&name) {
+            return Err(
+                ConfigError::new(format!("endpoint {} is the duplicate name", def.name)).into(),
+            );
+        }
+        match factory.build_def(&def) {
+            Ok(outbound) => {
+                table.insert(name.clone(), Entry::Leaf(Leaf::new(outbound, None)));
+            }
+            Err(failure) => {
+                let message = format!("{}: {}", def.name, failure.message);
+                profile
+                    .report
+                    .warn("proxy_quarantined", format!("endpoints.{name}"), message);
+                table.insert(
+                    name.clone(),
+                    Entry::Ghost(ghost(&def.name, def.kind.type_name(), &failure.message)),
+                );
+            }
+        }
+        endpoint_order.push(name);
+    }
+    Ok(endpoint_order)
 }
 
 fn ghost(name: &str, kind: &str, reason: &str) -> Arc<Ghost> {

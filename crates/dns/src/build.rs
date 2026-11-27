@@ -121,6 +121,20 @@ impl Builder<'_> {
             UpstreamScheme::Quic => {
                 Arc::new(DoqClient::new(up.host.clone(), up.port, connector, &params).map_err(io)?)
             }
+            UpstreamScheme::Tailscale => {
+                // MagicDNS service sits at 100.100.100.100:53 inside the named Tailscale endpoint.
+                let ts_connector = Arc::new(Connector::new(
+                    Arc::clone(&self.shared),
+                    Via::Named(up.host.clone()),
+                    self.bootstrap.clone(),
+                ));
+                Arc::new(PlainClient::new(
+                    Transport::Udp,
+                    "100.100.100.100".to_string(),
+                    53,
+                    ts_connector,
+                ))
+            }
         };
         self.raw.insert(key, Arc::clone(&client));
         self.all.push(Arc::clone(&client));
@@ -159,6 +173,11 @@ impl Builder<'_> {
                     trie.get_or_insert_with(DomainTrie::new)
                         .insert(pattern, clients)
                         .map_err(|err| DnsError::config(format!("{what}[{index}]: {err}")))?;
+                    continue;
+                }
+                PolicyKey::ClashMode(mode) => {
+                    items.extend(trie.take().map(PolicyItem::Trie));
+                    items.push(PolicyItem::ClashMode(mode.as_str().into(), clients));
                     continue;
                 }
                 PolicyKey::GeoSite(name) => self.rules.geosite(name),
@@ -308,20 +327,20 @@ impl Resolver {
             bootstrap: None,
             prefer_h3: config.prefer_h3,
         };
-        let timeout = Duration::from_millis(u64::from(config.ipv6_timeout));
-        let parts =
-            |main, fallback, filters: Filters, lazy, policy, config: &DnsConfig| GroupParts {
-                main,
-                fallback,
-                fallback_domain: filters.domain,
-                fallback_ip: filters.ip,
-                fallback_lazy: lazy,
-                policy: Arc::new(policy),
-                cache_algorithm: config.cache_algorithm,
-                cache_size: config.cache_max_size,
-                ipv6_timeout: timeout,
-                tasks: tasks.clone(),
-            };
+        let clash_mode = Arc::new(std::sync::RwLock::new("rule".to_string()));
+        let parts = |main, fallback, filters: Filters, lazy, policy, config: &DnsConfig| GroupParts {
+            main,
+            fallback,
+            fallback_domain: filters.domain,
+            fallback_ip: filters.ip,
+            fallback_lazy: lazy,
+            policy: Arc::new(policy),
+            cache_algorithm: config.cache_algorithm,
+            cache_size: config.cache_max_size,
+            ipv6_timeout: Duration::from_millis(u64::from(config.ipv6_timeout)),
+            tasks: tasks.clone(),
+            clash_mode: Arc::clone(&clash_mode),
+        };
         let no_filters = || Filters {
             domain: Vec::new(),
             ip: Vec::new(),
@@ -342,19 +361,17 @@ impl Resolver {
 
         if !config.enable {
             let main = plain(vec![Arc::clone(&builder.system_client)]);
-            return Ok(Arc::new(Resolver {
-                default: Arc::clone(&main),
+            return Ok(Arc::new(build_disabled_resolver(
                 main,
-                proxy: None,
-                direct: None,
                 hosts,
                 enhancer,
-                ipv6: AtomicBool::new(deps.ipv6),
-                clients: builder.all,
+                deps.ipv6,
+                builder.all,
                 system,
-                scripts: crate::scripted::ScriptAnswers::new(deps.scripts),
-                dial: Arc::clone(&shared),
-            }));
+                deps.scripts,
+                Arc::clone(&shared),
+                clash_mode,
+            )));
         }
 
         let default_clients = builder.clients(&config.default_nameserver, false)?;
@@ -418,6 +435,35 @@ impl Resolver {
             system,
             scripts: crate::scripted::ScriptAnswers::new(deps.scripts),
             dial: Arc::clone(&shared),
+            clash_mode,
         }))
+    }
+}
+
+#[allow(clippy::too_many_arguments, reason = "constructor bundle helper")]
+fn build_disabled_resolver(
+    main: Arc<Group>,
+    hosts: Hosts,
+    enhancer: Enhancer,
+    ipv6: bool,
+    clients: Vec<ClientRef>,
+    system: Arc<SystemServers>,
+    scripts: Arc<dyn concord_common::scripts::ScriptHooks>,
+    dial: Arc<Shared>,
+    clash_mode: Arc<std::sync::RwLock<String>>,
+) -> Resolver {
+    Resolver {
+        default: Arc::clone(&main),
+        main,
+        proxy: None,
+        direct: None,
+        hosts,
+        enhancer,
+        ipv6: AtomicBool::new(ipv6),
+        clients,
+        system,
+        scripts: crate::scripted::ScriptAnswers::new(scripts),
+        dial,
+        clash_mode,
     }
 }

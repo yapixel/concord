@@ -44,6 +44,7 @@ pub enum OutboundKind {
     Mieru,
     AnyTls,
     ShadowQuic,
+    Tailscale,
 }
 
 impl OutboundKind {
@@ -76,6 +77,7 @@ impl OutboundKind {
             OutboundKind::Mieru => "Mieru",
             OutboundKind::AnyTls => "AnyTLS",
             OutboundKind::ShadowQuic => "ShadowQuic",
+            OutboundKind::Tailscale => "Tailscale",
         }
     }
 
@@ -131,6 +133,9 @@ pub trait Outbound: Send + Sync + 'static {
     async fn resolve_udp(&self, _cx: &DialCx<'_>, _host: &str) -> Option<io::Result<IpAddr>> {
         None
     }
+
+    /// Starts background maintenance for standalone endpoints once `DialEnv` is ready.
+    fn start_endpoint(&self, _env: &Arc<DialEnv>) {}
 }
 
 #[derive(Clone, Debug, Default)]

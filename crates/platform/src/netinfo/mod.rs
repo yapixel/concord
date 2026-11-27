@@ -2,6 +2,7 @@ mod resolv;
 mod select;
 mod tables;
 mod watch;
+mod wifi;
 
 #[cfg(unix)]
 mod ifaces;
@@ -23,7 +24,8 @@ use std::net::{IpAddr, SocketAddr};
 use crate::InterfaceInfo;
 
 pub use resolv::parse_resolv_conf;
-pub use tables::{Cache, Tables};
+pub use tables::{Cache, Tables, wildcard_match};
+pub use wifi::current_ssid;
 
 /// Every address on the host's interfaces, as Go's `net.InterfaceAddrs`.
 #[cfg(unix)]
@@ -40,12 +42,39 @@ pub fn interface_addrs() -> Vec<IpAddr> {
 
 #[cfg(unix)]
 pub fn interface_by_name(name: &str) -> Option<InterfaceInfo> {
+    if name.contains(['*', '?']) {
+        let mut matched: Option<String> = None;
+        ifaces::walk(|iface, flags, _, _| {
+            if (flags & libc::IFF_UP as u32) == 0 {
+                return;
+            }
+            let Ok(text) = iface.to_str() else {
+                return;
+            };
+            if wildcard_match(name, text)
+                && matched
+                    .as_deref()
+                    .is_none_or(|best| text < best)
+            {
+                matched = Some(text.to_string());
+            }
+        });
+        return matched.and_then(|found| ifaces::by_name(&found));
+    }
     ifaces::by_name(name)
 }
 
 #[cfg(windows)]
 pub fn interface_by_name(name: &str) -> Option<InterfaceInfo> {
-    win::adapters()
+    let adapters = win::adapters();
+    if name.contains(['*', '?']) {
+        return adapters
+            .into_iter()
+            .filter(|adapter| adapter.up && wildcard_match(name, &adapter.info.name))
+            .map(|adapter| adapter.info)
+            .min_by(|a, b| a.name.cmp(&b.name));
+    }
+    adapters
         .into_iter()
         .map(|adapter| adapter.info)
         .find(|info| info.name.as_ref() == name)

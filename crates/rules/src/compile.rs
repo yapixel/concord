@@ -612,11 +612,13 @@ fn node_for_cond(
             Node::Uid(ranges.as_slice().into())
         }
         Cond::InType(items) => Node::InType(in_type_mask(items)),
-        Cond::InUser(items) => Node::InUser(items.iter().map(|i| i.as_str().into()).collect()),
-        Cond::InName(items) => Node::InName(items.iter().map(|i| i.as_str().into()).collect()),
-        Cond::RematchName(items) => {
-            Node::RematchName(items.iter().map(|i| i.as_str().into()).collect())
-        }
+        Cond::InUser(_)
+        | Cond::InName(_)
+        | Cond::InIf(_)
+        | Cond::RematchName(_)
+        | Cond::ClashMode(_)
+        | Cond::PackageName(_)
+        | Cond::WifiSsid(_) => compile_meta(cx, cond),
         Cond::UrlRegex(pattern) => {
             cx.demands.http = true;
             let regex = fancy_regex::Regex::new(&regex_source(pattern))
@@ -686,9 +688,46 @@ fn port(kind: PortKind, ranges: &[concord_config::net::PortRange]) -> Node {
     }
 }
 
+fn compile_meta(cx: &mut Cx<'_>, cond: &Cond) -> Node {
+    match cond {
+        Cond::InUser(items) => Node::InUser(items.iter().map(|i| i.as_str().into()).collect()),
+        Cond::InName(items) => Node::InName(items.iter().map(|i| i.as_str().into()).collect()),
+        Cond::InIf(items) => Node::InIf(bytes_patterns(items, true)),
+        Cond::RematchName(items) => {
+            Node::RematchName(items.iter().map(|i| i.as_str().into()).collect())
+        }
+        Cond::ClashMode(items) => {
+            Node::ClashMode(items.iter().map(|i| i.as_str().into()).collect())
+        }
+        Cond::PackageName(items) => {
+            cx.demands.process = true;
+            Node::PackageName(bytes_patterns(items, false))
+        }
+        Cond::WifiSsid(items) => {
+            cx.demands.wifi = true;
+            Node::WifiSsid(bytes_patterns(items, false))
+        }
+        _ => unreachable!(),
+    }
+}
+
 fn process(cx: &mut Cx<'_>, by_name: bool, mode: ProcessMode) -> Node {
     cx.demands.process = true;
     Node::Process { by_name, mode }
+}
+
+fn bytes_patterns(items: &[String], fold: bool) -> Box<[Box<[u8]>]> {
+    items
+        .iter()
+        .map(|item| {
+            if fold {
+                item.to_ascii_lowercase().into_bytes()
+            } else {
+                item.as_bytes().to_vec()
+            }
+            .into_boxed_slice()
+        })
+        .collect()
 }
 
 fn in_type_mask(items: &[String]) -> u8 {
