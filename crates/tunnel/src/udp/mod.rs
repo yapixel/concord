@@ -118,6 +118,8 @@ impl Flow {
 
 struct Session {
     key: SessionKey,
+    /// Pins the allocation whose address `key.outbound` is, so it is not reused by another leaf.
+    _leaf: Arc<dyn Outbound>,
     inner: Arc<dyn PacketSession>,
     registration: Registration,
     reply: ArcSwap<Arc<dyn UdpReply>>,
@@ -185,7 +187,8 @@ mod tests {
     use std::task::Poll;
 
     use concord_common::{
-        ConnRecord, InboundInfo, InboundKind, Network, NullSink, Replies, ReplyOut, ReplySource,
+        BoxStream, ConnRecord, DialCx, InboundInfo, InboundKind, Network, NullSink, OutboundInfo,
+        OutboundKind, Replies, ReplyOut, ReplySource,
     };
     use concord_net::LoopbackGuard;
     use tokio::time::sleep;
@@ -433,6 +436,38 @@ mod tests {
         session_with(inner, wire, client, outbound)
     }
 
+    struct Stub(OutboundInfo);
+
+    #[async_trait::async_trait]
+    impl Outbound for Stub {
+        fn info(&self) -> &OutboundInfo {
+            &self.0
+        }
+
+        async fn connect(&self, _: &DialCx<'_>, _: &Address) -> io::Result<BoxStream> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+
+        async fn associate(
+            &self,
+            _: &DialCx<'_>,
+            _: &Address,
+        ) -> io::Result<Arc<dyn PacketSession>> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    fn stub() -> Arc<dyn Outbound> {
+        Arc::new(Stub(OutboundInfo {
+            name: Arc::from("stub"),
+            kind: OutboundKind::Direct,
+            addr: Arc::from(""),
+            udp: true,
+            provider: None,
+            ip_version: concord_common::IpVersion::Dual,
+        }))
+    }
+
     fn session_with(
         inner: &Inner,
         wire: Arc<dyn PacketSession>,
@@ -463,6 +498,7 @@ mod tests {
         };
         let session = Arc::new(Session {
             key: key.clone(),
+            _leaf: stub(),
             inner: wire,
             registration: inner.table.register(record, 0),
             reply: ArcSwap::from_pointee(client),

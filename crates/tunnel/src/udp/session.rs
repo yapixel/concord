@@ -87,6 +87,7 @@ pub(super) async fn new_session(
     let now = inner.nat.now();
     let session = Arc::new(Session {
         key,
+        _leaf: leaf.clone(),
         inner: associated,
         registration,
         reply: ArcSwap::from_pointee(reply.clone()),
