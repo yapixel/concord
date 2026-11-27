@@ -29,6 +29,7 @@ concord-rules = { workspace = true }
 concord-tls = { workspace = true }
 concord-tun = { workspace = true }
 concord-tunnel = { workspace = true }
+ipnetwork = { workspace = true }
 concord-mitm = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true }
 socket2 = { workspace = true }

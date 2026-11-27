@@ -730,8 +730,8 @@ fn bytes_patterns(items: &[String], fold: bool) -> Box<[Box<[u8]>]> {
         .collect()
 }
 
-fn in_type_mask(items: &[String]) -> u8 {
-    const KINDS: [InboundKind; 8] = [
+fn in_type_mask(items: &[String]) -> u16 {
+    const KINDS: [InboundKind; 9] = [
         InboundKind::Http,
         InboundKind::Https,
         InboundKind::Socks4,
@@ -740,8 +740,9 @@ fn in_type_mask(items: &[String]) -> u8 {
         InboundKind::TProxy,
         InboundKind::Tun,
         InboundKind::Inner,
+        InboundKind::Ebpf,
     ];
-    let mut mask = 0u8;
+    let mut mask = 0u16;
     for item in items {
         let upper = item.to_uppercase();
         for kind in KINDS {

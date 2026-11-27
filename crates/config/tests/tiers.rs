@@ -42,6 +42,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ),
     ("proxies", "proxies: [{name: a, type: direct}]"),
     ("endpoints", "endpoints: [{name: ts-ep, type: tailscale}]"),
+    ("ebpf", "ebpf: {enable: true}"),
     (
         "proxy-groups",
         "proxy-groups: [{name: g, type: select, proxies: [DIRECT]}]",

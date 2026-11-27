@@ -3,6 +3,7 @@
 pub mod builtin;
 pub mod crypt;
 pub mod dns;
+pub mod ebpf;
 pub mod error;
 pub mod filter;
 pub mod general;

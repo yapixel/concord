@@ -82,7 +82,7 @@ impl Table {
     }
 
     fn deliver(&self, local: Option<SocketAddr>, packet: PacketBuf, reply: &Arc<Reply>, dscp: u8) {
-        let inbound = InboundInfo {
+        let mut inbound = InboundInfo {
             kind: InboundKind::TProxy,
             name: self.ctx.name.clone(),
             addr: local,
@@ -91,6 +91,7 @@ impl Table {
             host: false,
             user_agent: None,
         };
+        self.transparent.enrich_udp(&mut inbound, reply.client, reply.dst);
         let flow = UdpFlow {
             inbound: &inbound,
             src: reply.client,

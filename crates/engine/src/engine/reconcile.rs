@@ -74,6 +74,7 @@ impl Engine {
         if !self.shared.android {
             self.reconcile_tun(applied).await;
         }
+        self.reconcile_ebpf(applied).await;
     }
 
     pub async fn start_listeners(&self) {
@@ -99,6 +100,9 @@ impl Engine {
             self.close_tun(&mut slot).await;
             self.faults.set_tun(None);
         }
+        self.shared.sockets.set_self_bypass(None);
+        self.ebpf.stop().await;
+        self.faults.set_ebpf(None);
         self.reset_resolver_connections();
         self.route.reset(self.is_running());
     }

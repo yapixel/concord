@@ -27,6 +27,11 @@ pub use resolv::parse_resolv_conf;
 pub use tables::{Cache, Tables, wildcard_match};
 pub use wifi::current_ssid;
 
+#[cfg(unix)]
+pub use ifaces::addrs_of as interface_addrs_of;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "android", test))]
+pub use ifaces::name_of as interface_name_of;
+
 /// Every address on the host's interfaces, as Go's `net.InterfaceAddrs`.
 #[cfg(unix)]
 pub fn interface_addrs() -> Vec<IpAddr> {

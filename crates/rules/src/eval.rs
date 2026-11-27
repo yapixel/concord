@@ -88,7 +88,7 @@ pub(crate) enum Node {
     ClashMode(Box<[Box<str>]>),
     PackageName(Box<[Box<[u8]>]>),
     WifiSsid(Box<[Box<[u8]>]>),
-    InType(u8),
+    InType(u16),
     Url(Box<fancy_regex::Regex>),
     UserAgent(Box<[u8]>),
     Process {
@@ -127,7 +127,7 @@ impl Node {
     }
 }
 
-pub(crate) fn inbound_bit(kind: InboundKind) -> u8 {
+pub(crate) fn inbound_bit(kind: InboundKind) -> u16 {
     1 << match kind {
         InboundKind::Http => 0,
         InboundKind::Https => 1,
@@ -137,6 +137,7 @@ pub(crate) fn inbound_bit(kind: InboundKind) -> u8 {
         InboundKind::TProxy => 5,
         InboundKind::Tun => 6,
         InboundKind::Inner => 7,
+        InboundKind::Ebpf => 8,
     }
 }
 

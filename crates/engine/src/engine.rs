@@ -16,7 +16,7 @@ use concord_config::general::ControllerCors;
 use concord_config::tun::TunConfig;
 use concord_dns::{QueryError, QueryView};
 use concord_group::{Outbounds, SelectionStore};
-use concord_inbound::Listeners;
+use concord_inbound::{EbpfListener, Listeners};
 use concord_net::{LoopbackGuard, Sockets};
 use concord_platform::{HomeDir, Platform, mmap};
 use concord_rules::geo::GeoStore;
@@ -113,22 +113,23 @@ pub struct Engine {
     running: AtomicBool,
     sdk_version: AtomicI32,
     route: Arc<RouteCounters>,
-    shared: Shared,
+    pub(crate) shared: Shared,
     table: Arc<ConnTable>,
     listeners: Listeners,
+    pub(crate) ebpf: Arc<EbpfListener>,
     /// `configMu`: one apply or update at a time, with what is in force.
     state: AsyncMutex<Option<Applied>>,
     /// Taken after `state`, never the other way round.
     tun: AsyncMutex<Option<TunRunner>>,
-    tun_config: StdMutex<Option<(TunConfig, Option<Prefix>, bool)>>,
+    pub(crate) tun_config: StdMutex<Option<(TunConfig, Option<Prefix>, bool)>>,
     dns_server: AsyncMutex<Option<DnsServer>>,
-    faults: Faults,
+    pub(crate) faults: Faults,
     warnings: ArcSwap<Vec<WarningView>>,
     system_dns: StdMutex<Option<Vec<SocketAddr>>>,
     dns_update_seq: AtomicU64,
     mitm: MitmService,
     /// The engine's own tasks on its tracker, which only the end of the work they do stops.
-    own: Tasks,
+    pub(crate) own: Tasks,
     prober: Prober,
     /// Every background task the engine starts; shutdown ends them and waits, so nothing
     /// outlives the engine.
@@ -217,6 +218,7 @@ impl Engine {
             shared,
             table: table.clone(),
             listeners: Listeners::native(),
+            ebpf: Arc::new(EbpfListener::new()),
             state: AsyncMutex::new(None),
             tun: AsyncMutex::new(None),
             tun_config: StdMutex::new(None),
@@ -625,6 +627,8 @@ impl Engine {
     /// so the upstream connections go with the cached answers.
     pub fn network_changed(&self) {
         self.shared.platform.network_changed();
+        let excluded = self.ebpf_excluded_interfaces();
+        self.ebpf.sync_network_state(&*self.shared.platform, &excluded);
         self.reset_resolver_connections();
         self.clear_dns_cache();
         self.mitm.network_changed();
@@ -676,6 +680,8 @@ impl Engine {
         self.mitm.shutdown();
         self.route.watch(false);
         self.listeners.stop_all().await;
+        self.shared.sockets.set_self_bypass(None);
+        self.ebpf.stop().await;
         {
             let mut slot = self.tun.lock().await;
             self.close_tun(&mut slot).await;

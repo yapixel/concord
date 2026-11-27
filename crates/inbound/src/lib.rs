@@ -3,6 +3,7 @@
 mod accept;
 mod bind;
 mod ctx;
+mod ebpf;
 mod http;
 mod listeners;
 mod socks;
@@ -15,6 +16,7 @@ mod udp;
 
 use std::io;
 
+pub use ebpf::EbpfListener;
 pub use listeners::{Bound, Listeners};
 pub use spec::{Cidr, ListenSpec, parse_credential};
 pub use transparent::{PlatformTransparent, TproxyDatagram, Transparent};
