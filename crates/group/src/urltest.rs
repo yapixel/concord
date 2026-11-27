@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use crate::check::Check;
 use crate::group::Touch;
-use crate::health::{Outcome, StatusRanges};
+use crate::health::{NOT_ALIVE, Outcome, StatusRanges};
 use crate::http::{self, Target, TlsSettings};
 use crate::node::Node;
 use crate::outbounds::{Outbounds, Resolved, dummy_flow};
@@ -115,8 +115,9 @@ impl Outbounds {
                 Err(_) => {}
             }
         }
-        let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
-        let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
+        // NOT_ALIVE is u16::MAX, so a live answer stays one below it.
+        let millis = started.elapsed().as_millis().min(u128::from(NOT_ALIVE - 1));
+        let delay = u16::try_from(millis).unwrap_or(NOT_ALIVE - 1).max(1);
         Ok((delay, expected.accepts(status)))
     }
 
