@@ -145,6 +145,7 @@ mod platform_impl {
         attached: Mutex<Vec<backend::TcAttachment>>,
         guard: AndroidEgressGuard,
         preserve_guard: AtomicBool,
+        stopped: AtomicBool,
         vpn_monitor: Mutex<VpnReadinessMonitor>,
         self_bypass: Arc<SelfBypassHandle>,
     }
@@ -267,6 +268,7 @@ mod platform_impl {
                     attached: Mutex::new(attached),
                     guard,
                     preserve_guard: AtomicBool::new(false),
+                    stopped: AtomicBool::new(false),
                     vpn_monitor: Mutex::new(vpn_monitor),
                     self_bypass,
                 },
@@ -278,7 +280,7 @@ mod platform_impl {
             self.preserve_guard.store(true, Ordering::Release);
         }
 
-        pub fn stop_preserving_guard(self) {
+        pub fn stop_preserving_guard(&self) {
             self.preserve_guard();
             self.shutdown_inner();
         }
@@ -360,11 +362,15 @@ mod platform_impl {
             Arc::new(move |raw| handle.register_socket(raw))
         }
 
-        pub fn stop(self) {
+        /// Detaches now, even while replies still hold the runtime; a later drop does nothing.
+        pub fn stop(&self) {
             self.shutdown_inner();
         }
 
         fn shutdown_inner(&self) {
+            if self.stopped.swap(true, Ordering::AcqRel) {
+                return;
+            }
             let _ = self.backend.disable();
             concord_common::sync::lock(&self.attached).clear();
             let delivery = concord_common::sync::lock(&self.delivery).take();
@@ -455,7 +461,7 @@ mod fallback_impl {
 
         pub fn preserve_guard(&self) {}
 
-        pub fn stop_preserving_guard(self) {}
+        pub fn stop_preserving_guard(&self) {}
 
         pub fn bind_reply_udp(
             &self,
@@ -475,7 +481,7 @@ mod fallback_impl {
 
         pub fn sync_network_state(&self, _platform: &dyn Platform, _excluded: &[String]) {}
 
-        pub fn stop(self) {}
+        pub fn stop(&self) {}
     }
 }
 
