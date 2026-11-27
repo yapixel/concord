@@ -303,7 +303,8 @@ impl RuleSet {
             process_looked_up: true,
             ..RouteState::default()
         };
-        let mut ev = Ev::new(&flow, &state, geo, 0, 0, Default::default());
+        let ctx = crate::program::MatchCtx::new(geo);
+        let mut ev = Ev::new(&flow, &state, &ctx, 0, Default::default());
         self.matches(&mut ev).unwrap_or(false)
     }
 }

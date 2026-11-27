@@ -561,6 +561,33 @@ async fn a_tun_stack_is_neither_reported_nor_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_clash_modes_from_profile_can_be_listed_and_patched() {
+    let profile = "modes: [AllowAds, \"Google VPN\"]\nmode: Google VPN\nproxies:\n  - {name: local, type: socks5, server: 127.0.0.1, port: 1080}\nproxy-groups:\n  - {name: G, type: select, proxies: [DIRECT, local, REJECT]}\nrules:\n  - CLASH-MODE,Google VPN,REJECT\n  - DOMAIN,example.test,G\n  - MATCH,DIRECT\n".to_string();
+    let rig = Rig::with_profile(true, &profile).await;
+    let configs = rig.call("GET", "/configs", None).await.json();
+    assert_eq!(configs["mode"], "Google VPN");
+    assert_eq!(
+        configs["modes"],
+        json!(["AllowAds", "Google VPN", "Rule", "Global", "Direct"])
+    );
+    assert_eq!(configs["mode-list"], configs["modes"]);
+
+    let patch = rig
+        .call("PATCH", "/configs", Some(json!({ "mode": "allowads" })))
+        .await;
+    assert_eq!(patch.status, 204);
+    assert_eq!(
+        rig.call("GET", "/configs", None).await.json()["mode"],
+        "AllowAds"
+    );
+    let unknown = rig
+        .call("PATCH", "/configs", Some(json!({ "mode": "nonexistent" })))
+        .await;
+    assert_eq!(unknown.status, 400);
+    rig.control.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rules_connections_and_providers_have_mihomos_shape() {
     let rig = Rig::new(false).await;
     let rules = rig.call("GET", "/rules", None).await.json();

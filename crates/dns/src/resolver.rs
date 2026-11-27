@@ -3,7 +3,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use concord_common::query_trail;
@@ -158,15 +158,19 @@ async fn joined(handle: JoinHandle<Option<io::Result<Batch>>>) -> io::Result<Bat
 pub(crate) enum PolicyItem {
     Trie(DomainTrie<Vec<ClientRef>>),
     Matcher(Arc<dyn DomainMatch>, Vec<ClientRef>),
+    ClashMode(Box<str>, Vec<ClientRef>),
 }
 
 impl PolicyItem {
-    fn clients_for(&self, domain: &str) -> Option<&[ClientRef]> {
+    fn clients_for(&self, domain: &str, clash_mode: &str) -> Option<&[ClientRef]> {
         let found = match self {
             PolicyItem::Trie(trie) => trie.search(domain).map(Vec::as_slice),
             PolicyItem::Matcher(matcher, clients) => {
                 matcher.matches(domain).then_some(clients.as_slice())
             }
+            PolicyItem::ClashMode(target, clients) => target
+                .eq_ignore_ascii_case(clash_mode)
+                .then_some(clients.as_slice()),
         };
         found.filter(|clients| !clients.is_empty())
     }
@@ -239,6 +243,7 @@ pub(crate) struct GroupParts {
     pub cache_size: i32,
     pub ipv6_timeout: Duration,
     pub tasks: Tasks,
+    pub clash_mode: Arc<RwLock<String>>,
 }
 
 /// One of the resolvers mihomo builds: its servers, its policy, its own cache.
@@ -261,6 +266,13 @@ impl Group {
 
     pub(crate) fn policy(&self) -> Arc<Vec<PolicyItem>> {
         Arc::clone(&self.parts.policy)
+    }
+
+    pub(crate) fn has_mode_policy(&self) -> bool {
+        self.parts
+            .policy
+            .iter()
+            .any(|item| matches!(item, PolicyItem::ClashMode(..)))
     }
 
     pub(crate) fn clear_cache(&self) {
@@ -312,10 +324,11 @@ impl Group {
         if domain.is_empty() {
             return None;
         }
+        let mode = concord_common::sync::read(&self.parts.clash_mode).clone();
         self.parts
             .policy
             .iter()
-            .find_map(|item| item.clients_for(&domain))
+            .find_map(|item| item.clients_for(&domain, &mode))
             .map(<[ClientRef]>::to_vec)
     }
 

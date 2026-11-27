@@ -36,6 +36,7 @@
       "mitm"
     ],
     "t1": [
+      "modes",
       "redir-port",
       "tproxy-port",
       "sub-rules",
@@ -462,7 +463,11 @@
       "DOMAIN-WILDCARD",
       "DSCP",
       "IN-NAME",
+      "IN-IF",
       "REMATCH-NAME",
+      "CLASH-MODE",
+      "PACKAGE-NAME",
+      "WIFI-SSID",
       "URL-REGEX",
       "USER-AGENT",
       "SCRIPT"

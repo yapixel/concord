@@ -253,7 +253,7 @@ async fn decide(
         TunnelMode::Rule => {}
     }
 
-    match_rules(flow, runtime, touch, host_key).await
+    match_rules(flow, runtime, live, touch, host_key).await
 }
 
 fn resolve_named(
@@ -270,12 +270,21 @@ fn resolve_named(
 async fn match_rules(
     flow: &mut FlowState,
     runtime: &Runtime,
+    live: &LiveOptions,
     touch: Touch,
     host_key: Option<&str>,
 ) -> io::Result<Decision> {
+    let wifi = runtime
+        .program
+        .demands()
+        .wifi
+        .then(|| runtime.platform.wifi_ssid())
+        .flatten();
     let ctx = MatchCtx {
         geo: &runtime.geo,
         dscp: flow.dscp,
+        clash_mode: live.clash_mode(),
+        wifi_ssid: wifi.as_deref(),
     };
     let mut state = flow.route_state();
     let mut run = runtime.program.start();

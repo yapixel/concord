@@ -4,6 +4,7 @@
 //! state beyond its listener and the sessions on it.
 
 mod http;
+mod patch;
 mod routes;
 mod shapes;
 mod stream;

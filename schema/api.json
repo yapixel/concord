@@ -1763,6 +1763,12 @@
         "mode": {
           "type": "string"
         },
+        "modes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "logLevel": {
           "$ref": "#/$defs/LogLevel"
         },

@@ -158,6 +158,7 @@ pub enum Origin {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GeneralChange {
     pub mode: Option<TunnelMode>,
+    pub custom_mode: Option<Option<String>>,
     pub log_level: Option<LogLevel>,
     pub allow_lan: Option<bool>,
     pub ipv6: Option<bool>,

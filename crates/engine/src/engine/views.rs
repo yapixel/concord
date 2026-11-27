@@ -88,6 +88,8 @@ impl Engine {
                 .map(ToString::to_string)
                 .collect(),
             mode: general.mode,
+            custom_mode: general.custom_mode.clone(),
+            modes: general.modes.clone(),
             log_level: general.log_level,
             ipv6: general.ipv6,
             tcp_concurrent: general.tcp_concurrent,

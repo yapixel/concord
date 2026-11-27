@@ -83,7 +83,11 @@ pub(crate) enum Node {
     Dscp(Box<[PortRange]>),
     InUser(Box<[Box<str>]>),
     InName(Box<[Box<str>]>),
+    InIf(Box<[Box<[u8]>]>),
     RematchName(Box<[Box<str>]>),
+    ClashMode(Box<[Box<str>]>),
+    PackageName(Box<[Box<[u8]>]>),
+    WifiSsid(Box<[Box<[u8]>]>),
     InType(u8),
     Url(Box<fancy_regex::Regex>),
     UserAgent(Box<[u8]>),
@@ -141,6 +145,8 @@ pub(crate) struct Ev<'a> {
     pub state: &'a RouteState,
     pub geo: &'a GeoStore,
     pub dscp: u8,
+    pub clash_mode: &'a str,
+    pub wifi_ssid: Option<&'a str>,
     pub host: &'a str,
     pub observed: Observed,
     swapped: bool,
@@ -169,16 +175,17 @@ impl<'a> Ev<'a> {
     pub(crate) fn new(
         flow: &'a FlowMeta,
         state: &'a RouteState,
-        geo: &'a GeoStore,
-        dscp: u8,
+        ctx: &crate::program::MatchCtx<'a>,
         replay: u32,
         observed: Observed,
     ) -> Self {
         Ev {
             flow,
             state,
-            geo,
-            dscp,
+            geo: ctx.geo,
+            dscp: ctx.dscp,
+            clash_mode: ctx.clash_mode,
+            wifi_ssid: ctx.wifi_ssid,
             host: state.host.as_deref().unwrap_or(""),
             observed,
             swapped: false,
@@ -188,6 +195,42 @@ impl<'a> Ev<'a> {
             unknown: false,
             http_gap: false,
         }
+    }
+
+    fn eval_meta(&self, node: &Node) -> EvResult {
+        Ok(match node {
+            Node::InUser(users) => self
+                .flow
+                .inbound
+                .user
+                .as_deref()
+                .is_some_and(|user| users.iter().any(|u| &**u == user)),
+            Node::InName(names) => names
+                .iter()
+                .any(|n| n.as_ref() == self.flow.inbound.name.as_ref()),
+            Node::InIf(patterns) => {
+                matches_any(self.flow.inbound.ingress_iface.as_deref(), patterns, true)
+            }
+            Node::RematchName(names) => {
+                let name = self.state.rematch_name.as_deref().unwrap_or_default();
+                names.iter().any(|n| &**n == name)
+            }
+            Node::ClashMode(modes) => modes.iter().any(|m| equal_fold(self.clash_mode, m)),
+            Node::PackageName(patterns) => return self.eval_package(patterns),
+            Node::WifiSsid(patterns) => matches_any(self.wifi_ssid, patterns, false),
+            _ => false,
+        })
+    }
+
+    fn eval_package(&self, patterns: &[Box<[u8]>]) -> EvResult {
+        if !self.state.process_looked_up {
+            return Err(Yield::Process);
+        }
+        Ok(self.state.process.as_deref().is_some_and(|p| {
+            p.packages
+                .iter()
+                .any(|pkg| matches_any(Some(pkg.as_str()), patterns, false))
+        }))
     }
 
     fn dst_unknown(&self) -> bool {
@@ -351,20 +394,13 @@ impl<'a> Ev<'a> {
                 let value = u16::from(self.dscp);
                 ranges.is_empty() || ranges.iter().any(|r| r.contains(value))
             }
-            Node::InUser(users) => self
-                .flow
-                .inbound
-                .user
-                .as_deref()
-                .is_some_and(|user| users.iter().any(|u| &**u == user)),
-            Node::InName(names) => {
-                let name: &str = &self.flow.inbound.name;
-                names.iter().any(|n| &**n == name)
-            }
-            Node::RematchName(names) => {
-                let name = self.state.rematch_name.as_deref().unwrap_or_default();
-                names.iter().any(|n| &**n == name)
-            }
+            Node::InUser(_)
+            | Node::InName(_)
+            | Node::InIf(_)
+            | Node::RematchName(_)
+            | Node::ClashMode(_)
+            | Node::PackageName(_)
+            | Node::WifiSsid(_) => self.eval_meta(node)?,
             Node::InType(mask) => mask & inbound_bit(self.flow.inbound.kind) != 0,
             Node::Url(_) | Node::UserAgent(_) => self.http_rule(node),
             Node::Process { by_name, mode } => {
@@ -474,7 +510,14 @@ pub(crate) fn has_domain_suffix(host: &str, suffix: &str) -> bool {
 }
 
 /// The last `bits` bits of the address equal those of the rule's address.
-pub(crate) fn ip_suffix_match(rule: IpAddr, bits: u8, ip: IpAddr) -> bool {
+pub(crate) fn matches_any(text: Option<&str>, patterns: &[Box<[u8]>], fold: bool) -> bool {
+    text.is_some_and(|value| {
+        let bytes = value.as_bytes();
+        patterns.iter().any(|pat| wildcard_match(pat, bytes, fold))
+    })
+}
+
+fn ip_suffix_match(rule: IpAddr, bits: u8, ip: IpAddr) -> bool {
     match (rule, ip) {
         (IpAddr::V4(rule), IpAddr::V4(ip)) => {
             let mask = if bits >= 32 {

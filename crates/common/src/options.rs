@@ -42,6 +42,13 @@ impl TunnelMode {
             TunnelMode::Direct => "direct",
         }
     }
+
+    pub fn active_name(self, custom: Option<&str>) -> &str {
+        match custom {
+            Some(name) if !name.is_empty() => name,
+            _ => self.as_str(),
+        }
+    }
 }
 
 #[derive(

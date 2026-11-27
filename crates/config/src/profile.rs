@@ -437,7 +437,7 @@ fn warn_ignored_sections(raw: &RawConfig, report: &mut LoadReport) {
 pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
     let mut report = std::mem::take(&mut raw.report);
     let mut modules = crate::mitm::modules::read(&mut raw, &options.modules);
-    let (general, general_notes) = General::read(&raw.general)?;
+    let (mut general, general_notes) = General::read(&raw.general)?;
     let (dns, dns_notes) =
         DnsConfig::read(&raw.dns, general.ipv6).map_err(|err| err.within("dns"))?;
     let tun = TunConfig::from_map(&raw.tun).map_err(|err| err.within("tun"))?;
@@ -570,8 +570,14 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         rule_scripts: &rule_scripts,
         refuse_unknown_scripts: false,
     };
-    let (rules, sub_rules) =
-        checked_rules(rules, &raw.lines.rules, &mut modules, &ctx, &mut report)?;
+    let (rules, sub_rules) = checked_rules(
+        rules,
+        &raw.lines.rules,
+        &mut modules,
+        &ctx,
+        &mut report,
+        &mut general.modes,
+    )?;
     for rule in &dns.fake_ip_filter_rules {
         let mut sets = Vec::new();
         rule.cond.rule_sets(&mut sets);

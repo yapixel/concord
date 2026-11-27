@@ -171,6 +171,7 @@ pub const TOP_T0: &[&str] = &[
 ];
 
 pub const TOP_T1: &[&str] = &[
+    "modes",
     "redir-port",
     "tproxy-port",
     "sub-rules",

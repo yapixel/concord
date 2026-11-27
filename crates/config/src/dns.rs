@@ -274,6 +274,7 @@ pub enum PolicyKey {
     Domain(String),
     GeoSite(String),
     RuleSet(String),
+    ClashMode(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,13 +293,16 @@ fn policy_keys(key: &str) -> Vec<PolicyKey> {
         Some(if body.contains(',') {
             body.split(',').map(|part| make(part.to_string())).collect()
         } else {
-            vec![make(body.to_string())]
+            vec![make(body.trim().to_string())]
         })
     };
     if let Some(keys) = prefixed("geosite:", PolicyKey::GeoSite) {
         return keys;
     }
     if let Some(keys) = prefixed("rule-set:", PolicyKey::RuleSet) {
+        return keys;
+    }
+    if let Some(keys) = prefixed("clash-mode:", PolicyKey::ClashMode) {
         return keys;
     }
     if key.contains(',') {

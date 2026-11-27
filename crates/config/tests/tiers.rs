@@ -20,6 +20,7 @@ const SAMPLES: &[(&str, &str)] = &[
     ("authentication", "authentication: [\"user:pass\"]"),
     ("skip-auth-prefixes", "skip-auth-prefixes: [10.0.0.0/8]"),
     ("mode", "mode: global"),
+    ("modes", "modes: [AllowAds, \"Google VPN\"]"),
     ("log-level", "log-level: debug"),
     ("ipv6", "ipv6: false"),
     ("unified-delay", "unified-delay: true"),

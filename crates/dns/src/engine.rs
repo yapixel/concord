@@ -51,11 +51,28 @@ pub struct Resolver {
     pub(crate) system: Arc<SystemServers>,
     pub(crate) scripts: crate::scripted::ScriptAnswers,
     pub(crate) dial: Arc<crate::dialer::Shared>,
+    pub(crate) clash_mode: Arc<std::sync::RwLock<String>>,
 }
 
 impl Resolver {
     pub fn set_ipv6(&self, enabled: bool) {
         self.ipv6.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn set_clash_mode(&self, mode: &str) {
+        let changed = {
+            let mut guard = concord_common::sync::write(&self.clash_mode);
+            if *guard == mode {
+                false
+            } else {
+                guard.clear();
+                guard.push_str(mode);
+                true
+            }
+        };
+        if changed && self.groups().any(|group| group.has_mode_policy()) {
+            self.clear_cache();
+        }
     }
 
     pub fn mode(&self) -> DnsMode {

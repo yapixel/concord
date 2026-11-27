@@ -823,6 +823,7 @@ fn demands_and_rule_info() {
             resolve_ip: true,
             process: true,
             http: false,
+            wifi: false,
         }
     );
     assert_eq!(program.len(), 3);
@@ -1178,4 +1179,96 @@ fn a_rule_set_leaves_out_its_script_rules() {
             .iter()
             .all(|warning| warning.contains("SCRIPT"))
     );
+}
+
+#[test]
+fn clash_mode_in_if_package_name_and_wifi_ssid_match() {
+    use crate::{MatchCtx, Step};
+    use concord_common::{
+        Address, FlowMeta, InboundInfo, InboundKind, Network, ProcessInfo, RouteState,
+    };
+    use std::sync::Arc;
+
+    let kit = Kit::new();
+    let program = kit.compile(
+        &[
+            "IN-IF,ipsec*,VPN",
+            "CLASH-MODE,Google VPN,GVPN",
+            "PACKAGE-NAME,com.anthropic.claude,Claude",
+            "WIFI-SSID,debiansid,DIRECT",
+            "MATCH,Proxy",
+        ],
+        8,
+    );
+    assert!(program.demands().process);
+    assert!(program.demands().wifi);
+
+    let mut inbound = InboundInfo::new(InboundKind::Tun);
+    inbound.ingress_iface = Some(Arc::from("ipsec199"));
+    let meta = FlowMeta {
+        dscp: 0,
+        network: Network::Tcp,
+        inbound,
+        src: "10.0.0.2:1234".parse().unwrap(),
+        dst: Address::new("example.com", 443),
+    };
+    let mut state = RouteState::seed(&meta.dst);
+    let ctx = MatchCtx {
+        geo: &kit.geo,
+        dscp: 0,
+        clash_mode: "Rule",
+        wifi_ssid: None,
+    };
+    let mut run = program.start();
+    assert!(matches!(
+        run.step(&meta, &state, &ctx),
+        Step::Candidate { target: "VPN", .. }
+    ));
+
+    let mut plain_meta = meta.clone();
+    plain_meta.inbound.ingress_iface = None;
+    let ctx_gvpn = MatchCtx {
+        geo: &kit.geo,
+        dscp: 0,
+        clash_mode: "google vpn",
+        wifi_ssid: None,
+    };
+    let mut run = program.start();
+    assert!(matches!(
+        run.step(&plain_meta, &state, &ctx_gvpn),
+        Step::Candidate { target: "GVPN", .. }
+    ));
+
+    let mut run = program.start();
+    assert_eq!(run.step(&plain_meta, &state, &ctx), Step::NeedProcess);
+    state.process_looked_up = true;
+    state.process = Some(Arc::new(ProcessInfo {
+        uid: Some(10312),
+        name: String::new(),
+        path: String::new(),
+        packages: vec!["com.anthropic.claude".to_string()],
+    }));
+    assert!(matches!(
+        run.step(&plain_meta, &state, &ctx),
+        Step::Candidate {
+            target: "Claude",
+            ..
+        }
+    ));
+
+    state.process = None;
+    let ctx_wifi = MatchCtx {
+        geo: &kit.geo,
+        dscp: 0,
+        clash_mode: "Rule",
+        wifi_ssid: Some("debiansid"),
+    };
+    let mut run = program.start();
+    assert!(matches!(
+        run.step(&plain_meta, &state, &ctx_wifi),
+        Step::Candidate {
+            target: "DIRECT",
+            ..
+        }
+    ));
 }

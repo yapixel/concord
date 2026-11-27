@@ -74,6 +74,8 @@ dto! {
         pub authentication: Vec<String>,
         pub skip_auth_prefixes: Vec<String>,
         pub mode: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub modes: Vec<String>,
         pub log_level: LogLevel,
         pub ipv6: bool,
         pub tcp_concurrent: bool,
