@@ -26,18 +26,22 @@ use concord_netstack::Congestion;
 use concord_tls::TrustStore;
 use gotatun::device::{Device, DeviceBuilder, Peer};
 use gotatun::x25519::{PublicKey, StaticSecret};
-use ipnetwork::IpNetwork;
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use self::control::{ControlEndpoint, DialLink, NoiseH2Client, fetch_server_key};
-use self::crypto::{CURRENT_CAPABILITY_VERSION, DISCOKEY_PREFIX, NODEKEY_PREFIX, parse_prefixed_key};
+use self::crypto::{
+    CURRENT_CAPABILITY_VERSION, DISCOKEY_PREFIX, NODEKEY_PREFIX, parse_prefixed_key,
+};
 use self::derp::{DerpEvent, DerpSender, connect_and_run_region};
 use self::dns::{MAGIC_DNS_ADDR, MagicDns, MagicDnsSession};
 use self::magicsock::{MagicFactory, MagicState, PeerMeta};
 use self::state::{IdentityKeys, build_hostinfo, default_hostname};
-use self::wire::{DERPMapMsg, MapRequest, MapResponse, NodeMsg, RegisterAuth, RegisterRequest};
+use self::wire::{
+    DERPMapMsg, MapRequest, MapResponse, NodeMsg, RegisterAuth, RegisterRequest,
+    collect_allowed_ips, matches_exit_node,
+};
 use crate::ctx::{BuildCtx, BuildError};
 use crate::node::{Egress, info_for};
 use crate::stack::{
@@ -105,7 +109,10 @@ struct TsUdpSession {
 }
 
 impl SessionTunnel for TsUdpSession {
-    fn resolve(&self, host: String) -> impl std::future::Future<Output = io::Result<IpAddr>> + Send + 'static {
+    fn resolve(
+        &self,
+        host: String,
+    ) -> impl std::future::Future<Output = io::Result<IpAddr>> + Send + 'static {
         let mdns = self.magic_dns.clone();
         let resolver = self.resolver.clone();
         let initiator = self.initiator;
@@ -181,9 +188,9 @@ impl Outbound for Tailscale {
         let mut conn: TcpConn = rt.stack.connect_tcp(target, Congestion::Cubic)?;
         let established = poll_fn(|poll_cx| conn.poll_established(poll_cx));
         match cx.remaining() {
-            Some(wait) => timeout(wait, established)
-                .await
-                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tailscale connect timeout"))??,
+            Some(wait) => timeout(wait, established).await.map_err(|_| {
+                io::Error::new(io::ErrorKind::TimedOut, "tailscale connect timeout")
+            })??,
             None => established.await?,
         }
         Ok(Box::new(conn))
@@ -289,13 +296,7 @@ async fn run_tailscale_loop(shared: Arc<Shared>, env: Arc<DialEnv>) {
             keys.disco_public_bytes(),
         )
     };
-    let magic_state = Arc::new(MagicState::new(
-        disco_priv,
-        disco_pub,
-        node_pub,
-        udp4,
-        udp6,
-    ));
+    let magic_state = Arc::new(MagicState::new(disco_priv, disco_pub, node_pub, udp4, udp6));
 
     loop {
         if shared.stop.is_cancelled() {
@@ -357,7 +358,11 @@ async fn register_node(shared: &Arc<Shared>, client: &mut NoiseH2Client) -> io::
         }
         if !reg.auth_url.is_empty() && reg.auth_url != followup {
             followup = reg.auth_url.clone();
-            tracing::warn!("Tailscale auth required for [{}]: {}", shared.info.name, followup);
+            tracing::warn!(
+                "Tailscale auth required for [{}]: {}",
+                shared.info.name,
+                followup
+            );
         }
         tokio::select! {
             () = shared.stop.cancelled() => return Ok(false),
@@ -522,7 +527,10 @@ async fn run_once(
     drive_map(shared, magic, link, node_priv, client, map_req).await
 }
 
-#[allow(clippy::too_many_arguments, reason = "Internal DERP coordinator helper forwarding shared channels")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Internal DERP coordinator helper forwarding shared channels"
+)]
 fn sync_derps(
     map: &DERPMapMsg,
     home_id: u16,
@@ -548,7 +556,13 @@ fn sync_derps(
     if target_id == 0 || derp_stops.contains_key(&target_id) {
         return;
     }
-    let Some(region) = map.regions.values().flatten().find(|r| r.region_id == target_id).cloned() else {
+    let Some(region) = map
+        .regions
+        .values()
+        .flatten()
+        .find(|r| r.region_id == target_id)
+        .cloned()
+    else {
         return;
     };
     let link = link.clone();
@@ -703,64 +717,6 @@ async fn sync_gotatun_peers(
                 d.add_or_update_peers(desired).await;
             })
             .await;
-    }
-}
-
-fn matches_exit_node(peer: &NodeMsg, target: &str) -> bool {
-    let t = target.trim().trim_end_matches('.');
-    let fqdn = peer.name.trim().trim_end_matches('.');
-    if fqdn.eq_ignore_ascii_case(t) {
-        return true;
-    }
-    if let Some((short, _)) = fqdn.split_once('.')
-        && short.eq_ignore_ascii_case(t)
-    {
-        return true;
-    }
-    peer.addresses
-        .iter()
-        .filter_map(|c| c.split('/').next())
-        .any(|ip| ip == t)
-}
-
-fn collect_allowed_ips(peer: &NodeMsg, accept_routes: bool, is_exit: bool) -> Vec<IpNetwork> {
-    let mut out = Vec::new();
-    let iter = peer.effective_allowed_ips().iter().chain(
-        accept_routes
-            .then_some(peer.primary_routes.iter())
-            .into_iter()
-            .flatten(),
-    );
-    for cidr in iter {
-        let Ok(net) = cidr.parse::<IpNetwork>() else {
-            continue;
-        };
-        if (is_exit || accept_routes || is_tailscale_address_cidr(&net)) && !out.contains(&net) {
-            out.push(net);
-        }
-    }
-    if is_exit {
-        if let Ok(all4) = "0.0.0.0/0".parse::<IpNetwork>()
-            && !out.contains(&all4)
-        {
-            out.push(all4);
-        }
-        if let Ok(all6) = "::/0".parse::<IpNetwork>()
-            && !out.contains(&all6)
-        {
-            out.push(all6);
-        }
-    }
-    out
-}
-
-fn is_tailscale_address_cidr(net: &IpNetwork) -> bool {
-    match net {
-        IpNetwork::V4(v4) => {
-            let oct = v4.ip().octets();
-            oct[0] == 100 && (oct[1] & 0b1100_0000) == 64 && v4.prefix() == 32
-        }
-        IpNetwork::V6(v6) => v6.ip().segments()[0] == 0xfd7a && v6.prefix() == 128,
     }
 }
 

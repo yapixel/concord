@@ -355,8 +355,8 @@ pub(crate) async fn fetch_server_key(
             String::from_utf8_lossy(&body)
         )));
     }
-    let key_resp: KeyResponse =
-        serde_json::from_slice(&body).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+    let key_resp: KeyResponse = serde_json::from_slice(&body)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     parse_prefixed_key(&key_resp.public_key, MKEY_PREFIX)
 }
 
@@ -425,7 +425,12 @@ impl NoiseH2Client {
         old_node_key: Option<&str>,
         json_body: &[u8],
     ) -> io::Result<h2::RecvStream> {
-        let mut ready = self.sender.clone().ready().await.map_err(io::Error::other)?;
+        let mut ready = self
+            .sender
+            .clone()
+            .ready()
+            .await
+            .map_err(io::Error::other)?;
         let mut builder = Request::builder()
             .method("POST")
             .uri(self.full_uri(suffix))
@@ -439,7 +444,8 @@ impl NoiseH2Client {
         let req = builder
             .body(())
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-        let (resp_fut, mut send_stream) = ready.send_request(req, false).map_err(io::Error::other)?;
+        let (resp_fut, mut send_stream) =
+            ready.send_request(req, false).map_err(io::Error::other)?;
         send_stream
             .send_data(Bytes::copy_from_slice(json_body), true)
             .map_err(io::Error::other)?;
@@ -462,10 +468,7 @@ impl NoiseH2Client {
         Ok(body_stream)
     }
 
-    pub(crate) async fn register(
-        &mut self,
-        req: &RegisterRequest,
-    ) -> io::Result<RegisterResponse> {
+    pub(crate) async fn register(&mut self, req: &RegisterRequest) -> io::Result<RegisterResponse> {
         let json_bytes = serde_json::to_vec(req).map_err(io::Error::other)?;
         let mut body = self
             .post_stream(
@@ -535,8 +538,8 @@ fn maybe_decompress(raw: &[u8]) -> io::Result<Vec<u8>> {
     }
     // Check zstd magic: 0x28 0xB5 0x2F 0xFD
     if raw.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        let mut decoder =
-            StreamingDecoder::new(raw).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let mut decoder = StreamingDecoder::new(raw)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut decoder, &mut out)?;
         return Ok(out);
@@ -551,10 +554,16 @@ mod tests {
     #[test]
     fn parses_control_endpoints_and_passthrough_json() {
         let ep = ControlEndpoint::parse("").unwrap();
-        assert_eq!((ep.https, ep.host.as_str(), ep.port), (true, "controlplane.tailscale.com", 443));
+        assert_eq!(
+            (ep.https, ep.host.as_str(), ep.port),
+            (true, "controlplane.tailscale.com", 443)
+        );
 
         let hs = ControlEndpoint::parse("http://127.0.0.1:8080/hs/").unwrap();
-        assert_eq!((hs.https, hs.host.as_str(), hs.port, hs.base_path.as_str()), (false, "127.0.0.1", 8080, "/hs"));
+        assert_eq!(
+            (hs.https, hs.host.as_str(), hs.port, hs.base_path.as_str()),
+            (false, "127.0.0.1", 8080, "/hs")
+        );
 
         let sample = br#"{"KeepAlive":true}"#;
         assert_eq!(maybe_decompress(sample).unwrap(), sample);

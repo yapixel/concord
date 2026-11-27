@@ -56,11 +56,7 @@ pub fn interface_by_name(name: &str) -> Option<InterfaceInfo> {
             let Ok(text) = iface.to_str() else {
                 return;
             };
-            if wildcard_match(name, text)
-                && matched
-                    .as_deref()
-                    .is_none_or(|best| text < best)
-            {
+            if wildcard_match(name, text) && matched.as_deref().is_none_or(|best| text < best) {
                 matched = Some(text.to_string());
             }
         });

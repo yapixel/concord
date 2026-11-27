@@ -429,7 +429,11 @@ impl SymmetricState {
         Ok(ChaCha20Poly1305::new(&k.into()))
     }
 
-    fn encrypt_and_hash(&mut self, cipher: &ChaCha20Poly1305, plaintext: &[u8]) -> io::Result<Vec<u8>> {
+    fn encrypt_and_hash(
+        &mut self,
+        cipher: &ChaCha20Poly1305,
+        plaintext: &[u8],
+    ) -> io::Result<Vec<u8>> {
         let nonce = Nonce::from_slice(&[0u8; 12]);
         let ct = cipher
             .encrypt(
@@ -554,9 +558,18 @@ fn nonce_from_counter(counter: u64) -> [u8; 12] {
 }
 
 enum RxPhase {
-    Header { pos: usize, buf: [u8; RECORD_HDR_LEN] },
-    Body { pos: usize, buf: Vec<u8> },
-    Plain { pos: usize, buf: Vec<u8> },
+    Header {
+        pos: usize,
+        buf: [u8; RECORD_HDR_LEN],
+    },
+    Body {
+        pos: usize,
+        buf: Vec<u8>,
+    },
+    Plain {
+        pos: usize,
+        buf: Vec<u8>,
+    },
 }
 
 enum TxPhase {
@@ -719,8 +732,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for NoiseStream<S> {
                         .map_err(|_| io::Error::other("noise encrypt failed"))?;
                     let mut frame = Vec::with_capacity(RECORD_HDR_LEN + ct.len());
                     frame.push(MSG_RECORD);
-                    let len = u16::try_from(ct.len())
-                        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "frame too big"))?;
+                    let len = u16::try_from(ct.len()).map_err(|_| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "frame too big")
+                    })?;
                     frame.extend_from_slice(&len.to_be_bytes());
                     frame.extend_from_slice(&ct);
                     this.tx_phase = TxPhase::Writing { pos: 0, buf: frame };
@@ -815,9 +829,6 @@ mod tests {
             0x41, 0x49, 0xf5, 0x1b,
         ];
         let tag = poly1305_tag(&rfc_key, b"Cryptographic Forum Research Group");
-        assert_eq!(
-            hex::encode(tag),
-            "a8061dc1305136c6c22b8baf0c0127a9"
-        );
+        assert_eq!(hex::encode(tag), "a8061dc1305136c6c22b8baf0c0127a9");
     }
 }

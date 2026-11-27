@@ -117,10 +117,17 @@ fn resolve_owner<C: PlatformHost>(
         ),
     };
     let unsigned = u32::try_from(uid).ok()?;
+    let pkg = host.resolve_package(uid);
+    let packages = if pkg.is_empty() {
+        Vec::new()
+    } else {
+        vec![pkg.clone()]
+    };
     Some(ProcessInfo {
         uid: Some(unsigned),
-        name: host.resolve_package(uid),
+        name: pkg,
         path: String::new(),
+        packages,
     })
 }
 

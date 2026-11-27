@@ -105,7 +105,11 @@ async fn handshake_derp(
         .iter()
         .find(|n| !n.stun_only)
         .ok_or_else(|| io::Error::other("no non-STUN DERP node in region"))?;
-    let port = if node.derp_port == 0 { 443 } else { node.derp_port };
+    let port = if node.derp_port == 0 {
+        443
+    } else {
+        node.derp_port
+    };
     let dial_host = if !node.host_name.is_empty() {
         node.host_name.as_str()
     } else if !node.ipv4.is_empty() {

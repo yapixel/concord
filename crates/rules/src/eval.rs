@@ -209,11 +209,9 @@ impl<'a> Ev<'a> {
             Node::InName(names) => names
                 .iter()
                 .any(|n| n.as_ref() == self.flow.inbound.name.as_ref()),
-            Node::InIf(patterns) => matches_any(
-                self.flow.inbound.ingress_iface.as_deref(),
-                patterns,
-                true,
-            ),
+            Node::InIf(patterns) => {
+                matches_any(self.flow.inbound.ingress_iface.as_deref(), patterns, true)
+            }
             Node::RematchName(names) => {
                 let name = self.state.rematch_name.as_deref().unwrap_or_default();
                 names.iter().any(|n| &**n == name)

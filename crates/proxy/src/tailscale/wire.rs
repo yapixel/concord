@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 
+use ipnetwork::IpNetwork;
 use serde::{Deserialize, Deserializer, Serialize};
 
 fn null_default<'de, D, T>(de: D) -> Result<T, D::Error>
@@ -119,7 +120,11 @@ pub(crate) struct MapResponse {
     pub(crate) peers_changed: Vec<NodeMsg>,
     #[serde(rename = "PeersRemoved", default, deserialize_with = "null_default")]
     pub(crate) peers_removed: Vec<u64>,
-    #[serde(rename = "PeersChangedPatch", default, deserialize_with = "null_default")]
+    #[serde(
+        rename = "PeersChangedPatch",
+        default,
+        deserialize_with = "null_default"
+    )]
     pub(crate) peers_changed_patch: Vec<PeerChangeMsg>,
     #[serde(rename = "DNSConfig", default)]
     pub(crate) dns_config: Option<DNSConfigMsg>,
@@ -193,7 +198,10 @@ pub(crate) struct DERPMapMsg {
     pub(crate) regions: HashMap<String, Option<DERPRegionMsg>>,
 }
 
-#[expect(dead_code, reason = "Tailscale control plane JSON schema fields parsed from MapResponse")]
+#[expect(
+    dead_code,
+    reason = "Tailscale control plane JSON schema fields parsed from MapResponse"
+)]
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct DERPRegionMsg {
     #[serde(rename = "RegionID", default)]
@@ -206,7 +214,10 @@ pub(crate) struct DERPRegionMsg {
     pub(crate) nodes: Vec<DERPNodeMsg>,
 }
 
-#[expect(dead_code, reason = "Tailscale control plane JSON schema fields parsed from MapResponse")]
+#[expect(
+    dead_code,
+    reason = "Tailscale control plane JSON schema fields parsed from MapResponse"
+)]
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct DERPNodeMsg {
     #[serde(rename = "Name", default)]
@@ -227,14 +238,21 @@ pub(crate) struct DERPNodeMsg {
     pub(crate) insecure_for_tests: bool,
 }
 
-#[expect(dead_code, reason = "Tailscale control plane JSON schema fields parsed from MapResponse")]
+#[expect(
+    dead_code,
+    reason = "Tailscale control plane JSON schema fields parsed from MapResponse"
+)]
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(crate) struct DNSConfigMsg {
     #[serde(rename = "Resolvers", default, deserialize_with = "null_default")]
     pub(crate) resolvers: Vec<DNSResolverMsg>,
     #[serde(rename = "Routes", default, deserialize_with = "null_default")]
     pub(crate) routes: HashMap<String, Vec<DNSResolverMsg>>,
-    #[serde(rename = "FallbackResolvers", default, deserialize_with = "null_default")]
+    #[serde(
+        rename = "FallbackResolvers",
+        default,
+        deserialize_with = "null_default"
+    )]
     pub(crate) fallback_resolvers: Vec<DNSResolverMsg>,
     #[serde(rename = "Domains", default, deserialize_with = "null_default")]
     pub(crate) domains: Vec<String>,
@@ -242,14 +260,20 @@ pub(crate) struct DNSConfigMsg {
     pub(crate) extra_records: Vec<DNSRecordMsg>,
 }
 
-#[expect(dead_code, reason = "Tailscale control plane JSON schema fields parsed from MapResponse")]
+#[expect(
+    dead_code,
+    reason = "Tailscale control plane JSON schema fields parsed from MapResponse"
+)]
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct DNSResolverMsg {
     #[serde(rename = "Addr", default)]
     pub(crate) addr: String,
 }
 
-#[expect(dead_code, reason = "Tailscale control plane JSON schema fields parsed from MapResponse")]
+#[expect(
+    dead_code,
+    reason = "Tailscale control plane JSON schema fields parsed from MapResponse"
+)]
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct DNSRecordMsg {
     #[serde(rename = "Name", default)]
@@ -258,6 +282,68 @@ pub(crate) struct DNSRecordMsg {
     pub(crate) record_type: String,
     #[serde(rename = "Value", default)]
     pub(crate) value: String,
+}
+
+pub(crate) fn matches_exit_node(peer: &NodeMsg, target: &str) -> bool {
+    let t = target.trim().trim_end_matches('.');
+    let fqdn = peer.name.trim().trim_end_matches('.');
+    if fqdn.eq_ignore_ascii_case(t) {
+        return true;
+    }
+    if let Some((short, _)) = fqdn.split_once('.')
+        && short.eq_ignore_ascii_case(t)
+    {
+        return true;
+    }
+    peer.addresses
+        .iter()
+        .filter_map(|c| c.split('/').next())
+        .any(|ip| ip == t)
+}
+
+pub(crate) fn collect_allowed_ips(
+    peer: &NodeMsg,
+    accept_routes: bool,
+    is_exit: bool,
+) -> Vec<IpNetwork> {
+    let mut out = Vec::new();
+    let iter = peer.effective_allowed_ips().iter().chain(
+        accept_routes
+            .then_some(peer.primary_routes.iter())
+            .into_iter()
+            .flatten(),
+    );
+    for cidr in iter {
+        let Ok(net) = cidr.parse::<IpNetwork>() else {
+            continue;
+        };
+        if (is_exit || accept_routes || is_tailscale_address_cidr(&net)) && !out.contains(&net) {
+            out.push(net);
+        }
+    }
+    if is_exit {
+        if let Ok(all4) = "0.0.0.0/0".parse::<IpNetwork>()
+            && !out.contains(&all4)
+        {
+            out.push(all4);
+        }
+        if let Ok(all6) = "::/0".parse::<IpNetwork>()
+            && !out.contains(&all6)
+        {
+            out.push(all6);
+        }
+    }
+    out
+}
+
+fn is_tailscale_address_cidr(net: &IpNetwork) -> bool {
+    match net {
+        IpNetwork::V4(v4) => {
+            let oct = v4.ip().octets();
+            oct[0] == 100 && (oct[1] & 0b1100_0000) == 64 && v4.prefix() == 32
+        }
+        IpNetwork::V6(v6) => v6.ip().segments()[0] == 0xfd7a && v6.prefix() == 128,
+    }
 }
 
 #[cfg(test)]

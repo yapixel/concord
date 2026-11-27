@@ -1,9 +1,9 @@
+#[cfg(any(target_os = "android", test))]
+pub mod android_pkg;
 #[cfg(target_os = "macos")]
 mod darwin;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux;
-#[cfg(any(target_os = "android", test))]
-pub mod android_pkg;
 #[cfg(any(windows, test))]
 #[cfg_attr(
     not(windows),
@@ -30,7 +30,12 @@ pub fn find_owner_blocking(network: Network, src: SocketAddr) -> Option<ProcessI
     return linux::find(network, src);
     #[cfg(windows)]
     return windows::find(network, src);
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android", windows)))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "android",
+        windows
+    )))]
     {
         let _ = (network, src);
         None

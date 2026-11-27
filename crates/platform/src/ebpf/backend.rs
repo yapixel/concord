@@ -17,9 +17,10 @@ use ipnetwork::IpNetwork;
 
 use super::abi::{
     DEFAULT_TC_ROUTING_MARK, SELF_BYPASS_CAP, SO_COOKIE_OPT, SOCKET_METADATA_SELF_BYPASS,
-    TC_ASSIGNMENT_CAP_ANDROID, TC_ASSIGNMENT_CAP_LINUX, TC_FLAG_IPV4, TC_FLAG_LOCAL_BYPASS_IPV4, TC_FLAG_LOCAL_BYPASS_IPV6, TC_FLAG_LOCAL_BYPASS_PORT,
-    TC_FLAG_LOCAL_IPV6, TC_FLAG_SHARED_IPV6, TC_FLAG_TCP, TC_FLAG_UDP, TC_NETWORK_GEN_MASK,
-    TcAssignKey, TcAssignValue, TcControl, TcReturnValue, split_cidrs,
+    TC_ASSIGNMENT_CAP_ANDROID, TC_ASSIGNMENT_CAP_LINUX, TC_FLAG_IPV4, TC_FLAG_LOCAL_BYPASS_IPV4,
+    TC_FLAG_LOCAL_BYPASS_IPV6, TC_FLAG_LOCAL_BYPASS_PORT, TC_FLAG_LOCAL_IPV6, TC_FLAG_SHARED_IPV6,
+    TC_FLAG_TCP, TC_FLAG_UDP, TC_NETWORK_GEN_MASK, TcAssignKey, TcAssignValue, TcControl,
+    TcReturnValue, split_cidrs,
 };
 use super::policy::{
     map_err, populate_static_policies, replace_ports, sync_lpm4_gate, sync_lpm6_gate,
@@ -244,7 +245,11 @@ impl TcBackend {
         self.write_control()
     }
 
-    pub fn register_tcp_listener(&self, is_v6: bool, listener: &std::net::TcpListener) -> io::Result<()> {
+    pub fn register_tcp_listener(
+        &self,
+        is_v6: bool,
+        listener: &std::net::TcpListener,
+    ) -> io::Result<()> {
         if self.legacy_tcp {
             return Ok(());
         }
@@ -319,8 +324,16 @@ impl TcBackend {
         {
             let mut ctl = lock(&self.control);
             set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_PORT, !ports.is_empty());
-            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV4, !v4_all.is_empty());
-            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV6, !v6_all.is_empty());
+            set_flag_bit(
+                &mut ctl.flags,
+                TC_FLAG_LOCAL_BYPASS_IPV4,
+                !v4_all.is_empty(),
+            );
+            set_flag_bit(
+                &mut ctl.flags,
+                TC_FLAG_LOCAL_BYPASS_IPV6,
+                !v6_all.is_empty(),
+            );
         }
         drop(bpf);
         self.write_control()?;

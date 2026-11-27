@@ -628,7 +628,8 @@ impl Engine {
     pub fn network_changed(&self) {
         self.shared.platform.network_changed();
         let excluded = self.ebpf_excluded_interfaces();
-        self.ebpf.sync_network_state(&*self.shared.platform, &excluded);
+        self.ebpf
+            .sync_network_state(&*self.shared.platform, &excluded);
         self.reset_resolver_connections();
         self.clear_dns_cache();
         self.mitm.network_changed();

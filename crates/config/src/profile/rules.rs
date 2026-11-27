@@ -19,7 +19,15 @@ pub(super) fn checked_rules(
     report: &mut LoadReport,
     modes: &mut Vec<String>,
 ) -> Result<(RuleLines, IndexMap<String, Vec<RuleDef>>)> {
-    each_checked_rule(rules.iter(), source_lines, "rules", ctx, report, modes, drop)?;
+    each_checked_rule(
+        rules.iter(),
+        source_lines,
+        "rules",
+        ctx,
+        report,
+        modes,
+        drop,
+    )?;
     let module_ctx = RuleContext {
         refuse_unknown_scripts: true,
         ..*ctx

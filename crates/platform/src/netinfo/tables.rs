@@ -243,12 +243,18 @@ mod tests {
     #[test]
     fn wildcard_interface_matches_up_interface_deterministically() {
         let mut tables = sample(&[]);
-        tables.interfaces.push(info("ipsec199", 9, "100.71.206.200"));
-        tables.interfaces.push(info("ipsec200", 10, "100.71.206.201"));
+        tables
+            .interfaces
+            .push(info("ipsec199", 9, "100.71.206.200"));
+        tables
+            .interfaces
+            .push(info("ipsec200", 10, "100.71.206.201"));
         tables.up_names.push("ipsec200".into());
         tables.up_names.push("ipsec199".into());
         assert_eq!(
-            tables.by_name("ipsec*").map(|i| (i.name.to_string(), i.index)),
+            tables
+                .by_name("ipsec*")
+                .map(|i| (i.name.to_string(), i.index)),
             Some(("ipsec199".to_string(), 9))
         );
     }

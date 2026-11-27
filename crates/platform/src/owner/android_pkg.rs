@@ -66,7 +66,10 @@ com.shared.a 10400 0 /data/user/0/com.shared.a default 0 35 1 @data
 com.shared.b 110400 0 /data/user/10/com.shared.b default 0 35 1 @data
 ";
         let map = parse_packages_list(sample);
-        assert_eq!(map.get(&10210).unwrap(), &["com.google.android.uvexposurereporter"]);
+        assert_eq!(
+            map.get(&10210).unwrap(),
+            &["com.google.android.uvexposurereporter"]
+        );
         assert_eq!(map.get(&10312).unwrap(), &["com.anthropic.claude"]);
         assert_eq!(map.get(&10400).unwrap(), &["com.shared.a", "com.shared.b"]);
     }

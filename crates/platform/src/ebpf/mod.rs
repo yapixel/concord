@@ -237,7 +237,11 @@ mod platform_impl {
             Arc::new(move |raw| handle.register_socket(raw))
         }
 
-        pub fn bind_reply_udp(&self, from: SocketAddr, to: SocketAddr) -> io::Result<std::net::UdpSocket> {
+        pub fn bind_reply_udp(
+            &self,
+            from: SocketAddr,
+            to: SocketAddr,
+        ) -> io::Result<std::net::UdpSocket> {
             self.netns.bind_foreign_udp(from, to)
         }
 
@@ -282,7 +286,9 @@ mod platform_impl {
                     .attach_host_interfaces(local_if.as_deref(), &shared_ifs, prio)
             {
                 if let Some(ref d) = *concord_common::sync::lock(&self.delivery)
-                    && let Ok(ret) = self.backend.attach_return_in_host_ns(&d.redirect_name, prio)
+                    && let Ok(ret) = self
+                        .backend
+                        .attach_return_in_host_ns(&d.redirect_name, prio)
                 {
                     new_attached.push(ret);
                 }

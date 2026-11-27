@@ -385,7 +385,12 @@ impl MagicState {
                 let Some(shared) = peer.disco_shared else {
                     return;
                 };
-                (shared, peer.endpoints.clone(), peer.home_derp, peer.node_key)
+                (
+                    shared,
+                    peer.endpoints.clone(),
+                    peer.home_derp,
+                    peer.node_key,
+                )
             };
             let derp_sender = lock(&self.table).pick_derp(peer_home_derp);
             (shared, eps, derp_sender, nk)

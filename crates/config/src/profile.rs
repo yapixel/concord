@@ -350,7 +350,10 @@ fn parse_endpoints(
     Ok(endpoints)
 }
 
-fn validate_dialers<'a>(defs: impl Iterator<Item = &'a ProxyDef> + Clone, names: &Names) -> Result<()> {
+fn validate_dialers<'a>(
+    defs: impl Iterator<Item = &'a ProxyDef> + Clone,
+    names: &Names,
+) -> Result<()> {
     let mut graph: HashMap<&str, &str> = HashMap::new();
     for proxy in defs {
         let dialer = proxy.common.dialer_proxy.as_str();
@@ -910,10 +913,16 @@ rules:
             "endpoints:\n  - {name: ts-ep, type: tailscale}\ndns:\n  nameserver: ['ts://ts-ep', 'et://node', 8.8.8.8]\n  nameserver-policy: {'+.ts.net': 'tailscale://ts-ep', '+.et.net': 'easytier://node'}\n",
         )
         .unwrap();
-        assert_eq!(profile.dns.nameserver[0].scheme, crate::dns::UpstreamScheme::Tailscale);
+        assert_eq!(
+            profile.dns.nameserver[0].scheme,
+            crate::dns::UpstreamScheme::Tailscale
+        );
         assert_eq!(profile.dns.nameserver[0].host, "ts-ep");
         assert_eq!(profile.dns.nameserver[1].text, "8.8.8.8");
-        assert_eq!(profile.dns.nameserver_policy[0].servers[0].scheme, crate::dns::UpstreamScheme::Tailscale);
+        assert_eq!(
+            profile.dns.nameserver_policy[0].servers[0].scheme,
+            crate::dns::UpstreamScheme::Tailscale
+        );
         assert_eq!(
             profile.dns.nameserver_policy[1].servers[0].scheme,
             crate::dns::UpstreamScheme::Rcode(crate::dns::Rcode::Refused)

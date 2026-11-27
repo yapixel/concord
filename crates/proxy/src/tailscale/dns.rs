@@ -53,7 +53,10 @@ impl MagicDns {
             }
             let fqdn = normalize_dns_name(&node.name);
             if !fqdn.is_empty() {
-                hosts.entry(fqdn.clone()).or_default().extend(ips.iter().copied());
+                hosts
+                    .entry(fqdn.clone())
+                    .or_default()
+                    .extend(ips.iter().copied());
                 if let Some((short, _)) = fqdn.split_once('.') {
                     hosts
                         .entry(short.to_string())
@@ -324,7 +327,10 @@ mod tests {
         );
 
         let mut req = Message::query();
-        req.add_query(Query::query(Name::from_str("homeserver.").unwrap(), RecordType::A));
+        req.add_query(Query::query(
+            Name::from_str("homeserver.").unwrap(),
+            RecordType::A,
+        ));
         let query_bytes = req.to_vec().unwrap();
         let reply = mdns.answer_local(&query_bytes).unwrap().unwrap();
         let parsed = Message::from_vec(&reply).unwrap();

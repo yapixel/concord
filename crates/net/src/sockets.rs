@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use concord_common::sync::lock;
-use concord_common::{BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target};
+use concord_common::{
+    BoxStream, CoreError, RawSocket, SockOpts, SocketFactory, io_error, ip4p_target,
+};
 use concord_platform::{
     IcmpSocket, Platform, bind_to_interface, enable_tfo, grow_udp_buffers, icmp_echo_socket,
     is_global_unicast, mptcp_protocol, prepare_udp_socket, raw_socket_of, set_routing_mark,

@@ -280,7 +280,10 @@ pub fn uid_range_prefixes(start: u32, end: u32) -> Vec<TcUidKey> {
             uid: cur.to_be_bytes(),
         });
         let step = 1u64 << block_bits;
-        let Some(next) = u64::from(cur).checked_add(step).and_then(|v| u32::try_from(v).ok()) else {
+        let Some(next) = u64::from(cur)
+            .checked_add(step)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
             break;
         };
         cur = next;
@@ -313,10 +316,7 @@ mod tests {
         assert_eq!(u32::from_be_bytes(keys[0].uid), 10000);
 
         let full_user = uid_range_prefixes(10000, 99999);
-        let covered: u64 = full_user
-            .iter()
-            .map(|k| 1u64 << (32 - k.prefixlen))
-            .sum();
+        let covered: u64 = full_user.iter().map(|k| 1u64 << (32 - k.prefixlen)).sum();
         assert_eq!(covered, 90000);
     }
 

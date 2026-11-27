@@ -123,7 +123,9 @@ impl AndroidEgressGuard {
         }
         add("-o tun+ -j RETURN");
         add("-o ipsec+ -j RETURN");
-        add(&format!("-m mark --mark {ANDROID_EXPLICIT_NET_MARK} -j RETURN"));
+        add(&format!(
+            "-m mark --mark {ANDROID_EXPLICIT_NET_MARK} -j RETURN"
+        ));
         for prefix in unrouted {
             add(&format!("-d {prefix} -j RETURN"));
         }
@@ -184,9 +186,7 @@ fn run_xtables(name: &str, stdin_text: Option<&str>, args: &[&str]) -> io::Resul
         name.to_string()
     };
     let mut cmd = Command::new(bin);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     if stdin_text.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -231,10 +231,7 @@ fn android_app_uid_ranges() -> Vec<(u32, u32)> {
         .into_iter()
         .map(|u| {
             let base = u.saturating_mul(ANDROID_USER_RANGE);
-            (
-                base + ANDROID_FIRST_APP_UID,
-                base + ANDROID_USER_RANGE - 1,
-            )
+            (base + ANDROID_FIRST_APP_UID, base + ANDROID_USER_RANGE - 1)
         })
         .collect()
 }

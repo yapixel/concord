@@ -114,7 +114,11 @@ impl NetNsWorker {
         self.run_in_priv_ns(move || bind_listeners_in_ns(ipv6))
     }
 
-    pub fn bind_foreign_udp(&self, from: SocketAddr, to: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    pub fn bind_foreign_udp(
+        &self,
+        from: SocketAddr,
+        to: SocketAddr,
+    ) -> io::Result<std::net::UdpSocket> {
         self.run_in_priv_ns(move || crate::bind_foreign_udp(from, to))
     }
 
@@ -146,7 +150,12 @@ impl NetNsWorker {
                     .address(host_mac.to_vec())
                     .set_info_data(InfoData::Veth(InfoVeth::Peer(peer_msg)))
                     .build();
-                handle.link().add(host_msg).execute().await.map_err(nl_err)?;
+                handle
+                    .link()
+                    .add(host_msg)
+                    .execute()
+                    .await
+                    .map_err(nl_err)?;
 
                 let host_link = find_link_by_name(&handle, &hn).await?;
                 let redirect_idx = host_link.header.index;
@@ -157,12 +166,21 @@ impl NetNsWorker {
 
                 let lo_idx = find_link_by_name(&handle, "lo").await?.header.index;
                 let (table, prio) = (POLICY_TABLE, POLICY_PRIO);
-                let _ = cleanup_policy_routing(&handle, table, prio, DEFAULT_TC_ROUTING_MARK, ipv6).await;
-                if let Err(err) =
-                    install_policy_routing(&handle, lo_idx, table, prio, DEFAULT_TC_ROUTING_MARK, ipv6)
-                        .await
+                let _ = cleanup_policy_routing(&handle, table, prio, DEFAULT_TC_ROUTING_MARK, ipv6)
+                    .await;
+                if let Err(err) = install_policy_routing(
+                    &handle,
+                    lo_idx,
+                    table,
+                    prio,
+                    DEFAULT_TC_ROUTING_MARK,
+                    ipv6,
+                )
+                .await
                 {
-                    let _ = cleanup_policy_routing(&handle, table, prio, DEFAULT_TC_ROUTING_MARK, ipv6).await;
+                    let _ =
+                        cleanup_policy_routing(&handle, table, prio, DEFAULT_TC_ROUTING_MARK, ipv6)
+                            .await;
                     let _ = handle.link().del(redirect_idx).execute().await;
                     return Err(err);
                 }
@@ -182,9 +200,9 @@ impl NetNsWorker {
         };
 
         // Configure private netns end (`sbd*`) inside the NetNS worker thread; roll back host state on error.
-        if let Err(err) = self.run_in_priv_ns(move || {
-            configure_priv_veth(&peer_name, host_mac, reply_mtu, ipv6)
-        }) {
+        if let Err(err) =
+            self.run_in_priv_ns(move || configure_priv_veth(&peer_name, host_mac, reply_mtu, ipv6))
+        {
             let _ = self.teardown_delivery(delivery);
             return Err(err);
         }
@@ -286,10 +304,16 @@ fn configure_priv_veth(
             .build();
         r4.header.flags |= RouteFlags::Onlink;
         r4.attributes
-            .push(rtnetlink::packet_route::route::RouteAttribute::Metrics(vec![
-                rtnetlink::packet_route::route::RouteMetric::Mtu(reply_mtu),
-            ]));
-        handle.route().add(r4).replace().execute().await.map_err(nl_err)?;
+            .push(rtnetlink::packet_route::route::RouteAttribute::Metrics(
+                vec![rtnetlink::packet_route::route::RouteMetric::Mtu(reply_mtu)],
+            ));
+        handle
+            .route()
+            .add(r4)
+            .replace()
+            .execute()
+            .await
+            .map_err(nl_err)?;
 
         if ipv6 {
             let mut req = handle.address().add(idx, IpAddr::V6(PRIV_IP6), 128);
@@ -317,10 +341,16 @@ fn configure_priv_veth(
                 .build();
             r6.header.flags |= RouteFlags::Onlink;
             r6.attributes
-                .push(rtnetlink::packet_route::route::RouteAttribute::Metrics(vec![
-                    rtnetlink::packet_route::route::RouteMetric::Mtu(reply_mtu),
-                ]));
-            handle.route().add(r6).replace().execute().await.map_err(nl_err)?;
+                .push(rtnetlink::packet_route::route::RouteAttribute::Metrics(
+                    vec![rtnetlink::packet_route::route::RouteMetric::Mtu(reply_mtu)],
+                ));
+            handle
+                .route()
+                .add(r6)
+                .replace()
+                .execute()
+                .await
+                .map_err(nl_err)?;
         }
         Ok(())
     })
@@ -405,7 +435,10 @@ async fn install_policy_routing(
         .table_id(table)
         .priority(prio)
         .fw_mark(mark);
-    rule4.message_mut().attributes.push(RuleAttribute::FwMask(mark));
+    rule4
+        .message_mut()
+        .attributes
+        .push(RuleAttribute::FwMask(mark));
     rule4.execute().await.map_err(nl_err)?;
 
     if ipv6 {
@@ -430,7 +463,10 @@ async fn install_policy_routing(
             .table_id(table)
             .priority(prio)
             .fw_mark(mark);
-        rule6.message_mut().attributes.push(RuleAttribute::FwMask(mark));
+        rule6
+            .message_mut()
+            .attributes
+            .push(RuleAttribute::FwMask(mark));
         rule6.execute().await.map_err(nl_err)?;
     }
     Ok(())
@@ -451,7 +487,11 @@ async fn cleanup_policy_routing(
     }
     let mut routes4 = handle
         .route()
-        .get(RouteMessageBuilder::<Ipv4Addr>::new().table_id(table).build())
+        .get(
+            RouteMessageBuilder::<Ipv4Addr>::new()
+                .table_id(table)
+                .build(),
+        )
         .execute();
     while let Ok(Some(r)) = routes4.try_next().await {
         if r.header.table as u32 == table {
@@ -467,7 +507,11 @@ async fn cleanup_policy_routing(
         }
         let mut routes6 = handle
             .route()
-            .get(RouteMessageBuilder::<Ipv6Addr>::new().table_id(table).build())
+            .get(
+                RouteMessageBuilder::<Ipv6Addr>::new()
+                    .table_id(table)
+                    .build(),
+            )
             .execute();
         while let Ok(Some(r)) = routes6.try_next().await {
             if r.header.table as u32 == table {
@@ -496,11 +540,12 @@ fn matches_mark_rule(rule: &RuleMessage, mark: u32, table: u32, prio: u32) -> bo
 
 async fn find_link_by_name(handle: &Handle, name: &str) -> io::Result<LinkMessage> {
     let mut stream = handle.link().get().match_name(name.to_string()).execute();
-    stream
-        .try_next()
-        .await
-        .map_err(nl_err)?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("interface {name} not found")))
+    stream.try_next().await.map_err(nl_err)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("interface {name} not found"),
+        )
+    })
 }
 
 async fn set_link_up(handle: &Handle, index: u32) -> io::Result<()> {

@@ -195,7 +195,10 @@ mod tests {
         );
         assert_eq!(params.lan_disallowed_ips, Some(Vec::new()));
         let body = object(json!({ "lan-allowed-ips": "192.168.0.0/16" }));
-        assert!(matches!(patch_params(&body, true, &[]), Err(Refusal::Invalid)));
+        assert!(matches!(
+            patch_params(&body, true, &[]),
+            Err(Refusal::Invalid)
+        ));
     }
 
     #[test]

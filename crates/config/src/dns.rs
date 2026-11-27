@@ -842,7 +842,10 @@ mod tests {
             assert!(parse_upstream(bad).is_err(), "{bad}");
         }
         let ts = parse_upstream("ts://ts-ep").unwrap();
-        assert_eq!((ts.scheme, ts.host.as_str()), (UpstreamScheme::Tailscale, "ts-ep"));
+        assert_eq!(
+            (ts.scheme, ts.host.as_str()),
+            (UpstreamScheme::Tailscale, "ts-ep")
+        );
         let ts_full = parse_upstream("tailscale://ts-ep").unwrap();
         assert_eq!(
             (ts_full.scheme, ts_full.host.as_str()),

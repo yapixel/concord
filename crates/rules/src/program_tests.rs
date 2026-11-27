@@ -1183,11 +1183,11 @@ fn a_rule_set_leaves_out_its_script_rules() {
 
 #[test]
 fn clash_mode_in_if_package_name_and_wifi_ssid_match() {
-    use std::sync::Arc;
+    use crate::{MatchCtx, Step};
     use concord_common::{
         Address, FlowMeta, InboundInfo, InboundKind, Network, ProcessInfo, RouteState,
     };
-    use crate::{MatchCtx, Step};
+    use std::sync::Arc;
 
     let kit = Kit::new();
     let program = kit.compile(
@@ -1250,7 +1250,10 @@ fn clash_mode_in_if_package_name_and_wifi_ssid_match() {
     }));
     assert!(matches!(
         run.step(&plain_meta, &state, &ctx),
-        Step::Candidate { target: "Claude", .. }
+        Step::Candidate {
+            target: "Claude",
+            ..
+        }
     ));
 
     state.process = None;
@@ -1263,6 +1266,9 @@ fn clash_mode_in_if_package_name_and_wifi_ssid_match() {
     let mut run = program.start();
     assert!(matches!(
         run.step(&plain_meta, &state, &ctx_wifi),
-        Step::Candidate { target: "DIRECT", .. }
+        Step::Candidate {
+            target: "DIRECT",
+            ..
+        }
     ));
 }

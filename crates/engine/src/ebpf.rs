@@ -50,7 +50,9 @@ pub(crate) fn to_platform_config(src: &cfg::EbpfConfig) -> EbpfConfig {
             bypass_cidrs: map_cidrs(&src.local.bypass_cidrs),
             vpn_server_bypass: EbpfVpnServerBypassConfig {
                 enable: src.local.vpn_server_bypass.enable,
-                vpn_interface_address: map_cidrs(&src.local.vpn_server_bypass.vpn_interface_address),
+                vpn_interface_address: map_cidrs(
+                    &src.local.vpn_server_bypass.vpn_interface_address,
+                ),
                 ports: map_ports(&src.local.vpn_server_bypass.ports),
                 cidrs: map_cidrs(&src.local.vpn_server_bypass.cidrs),
             },

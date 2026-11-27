@@ -91,7 +91,8 @@ impl Table {
             host: false,
             user_agent: None,
         };
-        self.transparent.enrich_udp(&mut inbound, reply.client, reply.dst);
+        self.transparent
+            .enrich_udp(&mut inbound, reply.client, reply.dst);
         let flow = UdpFlow {
             inbound: &inbound,
             src: reply.client,

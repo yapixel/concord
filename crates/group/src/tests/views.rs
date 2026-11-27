@@ -163,7 +163,12 @@ proxy-groups:
 ",
     );
     let views = rig.out.views();
-    assert!(!views.proxies.iter().any(|(name, _)| name.as_ref() == "ts-ep"));
+    assert!(
+        !views
+            .proxies
+            .iter()
+            .any(|(name, _)| name.as_ref() == "ts-ep")
+    );
     assert!(!views.all.iter().any(|name| name.as_ref() == "ts-ep"));
     assert!(
         !group(&rig, "GLOBAL")
@@ -182,5 +187,12 @@ proxy-groups:
             .any(|name| name.as_ref() == "ts-ep")
     );
     assert!(rig.out.node("ts-ep").is_some());
-    assert_eq!(rig.out.endpoints().iter().map(|s| s.as_ref()).collect::<Vec<_>>(), ["ts-ep"]);
+    assert_eq!(
+        rig.out
+            .endpoints()
+            .iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<_>>(),
+        ["ts-ep"]
+    );
 }

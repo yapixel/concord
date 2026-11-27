@@ -82,11 +82,7 @@ impl EbpfConfig {
         let top_enable = f.opt_bool("enable")?;
         let tag = {
             let t = f.string("tag")?;
-            if t.is_empty() {
-                "ebpf".to_string()
-            } else {
-                t
-            }
+            if t.is_empty() { "ebpf".to_string() } else { t }
         };
         let tc_priority = first_u16(map, &["tc-priority", "tc_priority"])?;
         let udp_timeout_secs = first_u64(map, &["udp-timeout", "udp_timeout"])?;
@@ -97,7 +93,11 @@ impl EbpfConfig {
         let shared = parse_shared(&shared_map)?;
 
         let enable = match top_enable {
-            Some(flag) => flag && (local.enable || shared.enable || (local_map.is_empty() && shared_map.is_empty())),
+            Some(flag) => {
+                flag && (local.enable
+                    || shared.enable
+                    || (local_map.is_empty() && shared_map.is_empty()))
+            }
             None => local.enable || shared.enable,
         };
         let mut out = EbpfConfig {
@@ -155,7 +155,12 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
     )?;
     let bypass_cidrs = parse_cidr_list(
         map,
-        &["bypass-cidr", "bypass-cidrs", "bypass_cidr", "bypass-exclude"],
+        &[
+            "bypass-cidr",
+            "bypass-cidrs",
+            "bypass_cidr",
+            "bypass-exclude",
+        ],
     )?;
 
     let vpn_map = sub_map_any(map, &["vpn-server-bypass", "vpn_server_bypass"])?;
@@ -214,10 +219,8 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
         parse_cidr_list(map, &["include-source-cidr", "include_source_cidr"])?;
     let exclude_source_cidr =
         parse_cidr_list(map, &["exclude-source-cidr", "exclude_source_cidr"])?;
-    let include_mac_address =
-        parse_mac_list(map, &["include-mac-address", "include_mac_address"])?;
-    let exclude_mac_address =
-        parse_mac_list(map, &["exclude-mac-address", "exclude_mac_address"])?;
+    let include_mac_address = parse_mac_list(map, &["include-mac-address", "include_mac_address"])?;
+    let exclude_mac_address = parse_mac_list(map, &["exclude-mac-address", "exclude_mac_address"])?;
     let bypass_ports = parse_port_spec(
         map,
         &["bypass-port", "bypass_port"],
@@ -225,7 +228,12 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
     )?;
     let bypass_cidrs = parse_cidr_list(
         map,
-        &["bypass-cidr", "bypass-cidrs", "bypass_cidr", "bypass-exclude"],
+        &[
+            "bypass-cidr",
+            "bypass-cidrs",
+            "bypass_cidr",
+            "bypass-exclude",
+        ],
     )?;
 
     Ok(EbpfSharedConfig {
@@ -372,7 +380,10 @@ fn parse_uid_ints(map: &Map, keys: &[&str]) -> Result<Vec<EbpfUidRange>> {
                     .ok_or_else(|| ConfigError::new(format!("ebpf.{key}: expected uid")))?;
                 let uid = u32::try_from(n)
                     .map_err(|_| ConfigError::new(format!("ebpf.{key}: uid out of range")))?;
-                out.push(EbpfUidRange { start: uid, end: uid });
+                out.push(EbpfUidRange {
+                    start: uid,
+                    end: uid,
+                });
             }
             return Ok(out);
         }
@@ -385,9 +396,7 @@ fn parse_uid_ranges(map: &Map, keys: &[&str]) -> Result<Vec<EbpfUidRange>> {
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         let Some((s, e)) = item.split_once(':') else {
-            return Err(ConfigError::new(format!(
-                "ebpf invalid uid range '{item}'"
-            )));
+            return Err(ConfigError::new(format!("ebpf invalid uid range '{item}'")));
         };
         let start = s
             .parse::<u32>()
@@ -426,7 +435,10 @@ fn parse_port_spec(
                 if port == 0 {
                     return Err(ConfigError::new("ebpf port 0 is invalid"));
                 }
-                out.push(EbpfPortRange { start: port, end: port });
+                out.push(EbpfPortRange {
+                    start: port,
+                    end: port,
+                });
             }
             break;
         }
@@ -444,7 +456,9 @@ fn parse_port_spec(
             .parse::<u16>()
             .map_err(|_| ConfigError::new(format!("ebpf invalid port end '{item}'")))?;
         if start == 0 || start > end {
-            return Err(ConfigError::new(format!("ebpf invalid port range '{item}'")));
+            return Err(ConfigError::new(format!(
+                "ebpf invalid port range '{item}'"
+            )));
         }
         out.push(EbpfPortRange { start, end });
     }

@@ -181,7 +181,9 @@ fn windows_ssid() -> Option<String> {
         // SAFETY: size checked against `WLAN_CONNECTION_ATTRIBUTES`.
         let attrs = unsafe { &*data_ptr.cast::<WLAN_CONNECTION_ATTRIBUTES>() };
         let ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
-        let len = usize::try_from(ssid.uSSIDLength).unwrap_or(0).min(ssid.ucSSID.len());
+        let len = usize::try_from(ssid.uSSIDLength)
+            .unwrap_or(0)
+            .min(ssid.ucSSID.len());
         if len > 0 {
             return Some(String::from_utf8_lossy(&ssid.ucSSID[..len]).into_owned());
         }
@@ -202,7 +204,10 @@ Wifi is connected to \"nanke\"
 WifiInfo: SSID: \"nanke\", BSSID: 5a:b4:bb:22:a8:8e
 ";
         assert_eq!(parse_android_wifi_status(sample).as_deref(), Some("nanke"));
-        assert_eq!(parse_android_wifi_status("WifiInfo: SSID: \"<unknown ssid>\", BSSID: 00"), None);
+        assert_eq!(
+            parse_android_wifi_status("WifiInfo: SSID: \"<unknown ssid>\", BSSID: 00"),
+            None
+        );
     }
 
     #[test]

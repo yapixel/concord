@@ -287,6 +287,16 @@ fn enhancer(
     Ok(enhancer.with_mapping())
 }
 
+fn default_system_ns(enabled: bool) -> Vec<SocketAddr> {
+    if enabled {
+        return Vec::new();
+    }
+    FALLBACK_SYSTEM_SERVERS
+        .iter()
+        .filter_map(|text| text.parse::<SocketAddr>().ok())
+        .collect()
+}
+
 impl Resolver {
     /// Builds everything from the configuration; nothing is dialed until the
     /// first question.
@@ -305,14 +315,7 @@ impl Resolver {
         });
         let tasks = shared.tasks.clone();
         let system = Arc::new(SystemServers::new(deps.platform));
-        let default_ns = if config.enable {
-            Vec::new()
-        } else {
-            FALLBACK_SYSTEM_SERVERS
-                .iter()
-                .filter_map(|text| text.parse::<SocketAddr>().ok())
-                .collect()
-        };
+        let default_ns = default_system_ns(config.enable);
         let system_client: ClientRef = Arc::new(SystemClient::new(
             Arc::clone(&system),
             Arc::clone(&shared),
@@ -328,19 +331,20 @@ impl Resolver {
             prefer_h3: config.prefer_h3,
         };
         let clash_mode = Arc::new(std::sync::RwLock::new("rule".to_string()));
-        let parts = |main, fallback, filters: Filters, lazy, policy, config: &DnsConfig| GroupParts {
-            main,
-            fallback,
-            fallback_domain: filters.domain,
-            fallback_ip: filters.ip,
-            fallback_lazy: lazy,
-            policy: Arc::new(policy),
-            cache_algorithm: config.cache_algorithm,
-            cache_size: config.cache_max_size,
-            ipv6_timeout: Duration::from_millis(u64::from(config.ipv6_timeout)),
-            tasks: tasks.clone(),
-            clash_mode: Arc::clone(&clash_mode),
-        };
+        let parts =
+            |main, fallback, filters: Filters, lazy, policy, config: &DnsConfig| GroupParts {
+                main,
+                fallback,
+                fallback_domain: filters.domain,
+                fallback_ip: filters.ip,
+                fallback_lazy: lazy,
+                policy: Arc::new(policy),
+                cache_algorithm: config.cache_algorithm,
+                cache_size: config.cache_max_size,
+                ipv6_timeout: Duration::from_millis(u64::from(config.ipv6_timeout)),
+                tasks: tasks.clone(),
+                clash_mode: Arc::clone(&clash_mode),
+            };
         let no_filters = || Filters {
             domain: Vec::new(),
             ip: Vec::new(),
