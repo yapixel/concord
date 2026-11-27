@@ -441,11 +441,11 @@ impl GeoUpdater {
     /// mihomo gives up for good when the first update fails; this keeps its schedule.
     async fn auto_loop(self: &Arc<Self>, hours: u32, fetcher: Arc<dyn Fetcher>) {
         let interval = Duration::from_secs(u64::from(hours) * 3600);
-        let Some(last) = self.last_update() else {
-            tracing::info!("[GEO] Get GEO database update time error");
-            return;
-        };
-        if last.elapsed().is_ok_and(|age| age > interval) {
+        // No file yet means the first download is still running; keep the schedule anyway.
+        let stale = self
+            .last_update()
+            .is_some_and(|last| last.elapsed().is_ok_and(|age| age > interval));
+        if stale {
             tracing::info!("[GEO] Database has not been updated for {hours}h, update now");
             self.update_all(&*fetcher).await;
         }
@@ -516,6 +516,22 @@ mod tests {
         geo.sync_auto(true, 1, fetcher, &tasks);
         tokio::task::yield_now().await;
         assert_eq!(tasks.len(), 1, "the schedule runs again after reopen");
+        geo.close();
+    }
+
+    #[tokio::test]
+    async fn the_schedule_keeps_running_before_any_database_is_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let sink: Arc<dyn EventSink> = Arc::new(NullSink);
+        let geo = GeoUpdater::new(
+            Arc::new(GeoStore::new(dir.path())),
+            sink.clone(),
+            Arc::new(RouteCounters::new(sink)),
+        );
+        let tasks = TaskTracker::new();
+        geo.sync_auto(true, 1, Arc::new(Unanswered), &tasks);
+        tokio::task::yield_now().await;
+        assert_eq!(tasks.len(), 1, "the schedule gave up with no file yet");
         geo.close();
     }
 
