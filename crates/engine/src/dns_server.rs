@@ -9,6 +9,7 @@ use concord_dns::{Admission, Resolver, admit};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 const STREAM_IDLE: Duration = Duration::from_secs(8);
@@ -20,6 +21,7 @@ pub(crate) struct DnsServer {
     mark: u32,
     resolver: Arc<ArcSwap<Resolver>>,
     stop: CancellationToken,
+    serving: Vec<JoinHandle<()>>,
 }
 
 impl Drop for DnsServer {
@@ -76,14 +78,29 @@ impl DnsServer {
         let resolver = Arc::new(ArcSwap::new(resolver));
         let stop = CancellationToken::new();
         let tasks = tasks.with_stop(stop.clone());
-        tasks.spawn(serve_udp(Arc::new(udp), resolver.clone(), tasks.clone()));
-        tasks.spawn(serve_tcp(tcp, resolver.clone(), tasks.clone()));
+        let serving = vec![
+            tasks.spawn(serve_udp(Arc::new(udp), resolver.clone(), tasks.clone())),
+            tasks.spawn(serve_tcp(tcp, resolver.clone(), tasks.clone())),
+        ];
         Ok(DnsServer {
             address: address.to_string(),
             mark,
             resolver,
             stop,
+            serving,
         })
+    }
+
+    /// Returns once the listeners are closed; a drop only asks them to close, so the port
+    /// could still accept, or refuse a rebind, after it.
+    pub async fn close(slot: &mut Option<Self>) {
+        let Some(mut server) = slot.take() else {
+            return;
+        };
+        server.stop.cancel();
+        for task in std::mem::take(&mut server.serving) {
+            let _ = task.await;
+        }
     }
 
     pub fn address(&self) -> &str {
