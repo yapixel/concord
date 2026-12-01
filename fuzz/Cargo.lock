@@ -504,6 +504,7 @@ dependencies = [
  "async-trait",
  "aya",
  "concord-common",
+ "flate2",
  "futures-util",
  "ipnetwork",
  "libc",
