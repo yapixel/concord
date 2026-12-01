@@ -160,6 +160,14 @@ impl RuleSet {
         self.count
     }
 
+    /// Minimal normalized `(ip, prefix)` cover for `Behavior::IpCidr` rule sets.
+    pub fn ip_cidr_prefixes(&self) -> Option<Vec<(IpAddr, u8)>> {
+        match &self.body {
+            Body::Ip(set) => Some(set.prefixes()),
+            Body::Domain(_) | Body::Classical { .. } => None,
+        }
+    }
+
     pub(crate) fn demands(&self) -> Demands {
         match &self.body {
             Body::Domain(_) => Demands {
@@ -309,12 +317,15 @@ impl RuleSet {
     }
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 /// A named rule set behind a swap point: programs hold the handle, so an
 /// update reaches them without recompiling.
 pub struct RuleSetHandle {
     name: Arc<str>,
     behavior: Behavior,
     set: ArcSwap<RuleSet>,
+    version: AtomicU64,
 }
 
 impl RuleSetHandle {
@@ -323,6 +334,7 @@ impl RuleSetHandle {
             name: name.into(),
             behavior,
             set: ArcSwap::from_pointee(RuleSet::empty(behavior)),
+            version: AtomicU64::new(0),
         }
     }
 
@@ -332,6 +344,10 @@ impl RuleSetHandle {
 
     pub fn behavior(&self) -> Behavior {
         self.behavior
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Acquire)
     }
 
     pub fn load(&self) -> Guard<Arc<RuleSet>> {
@@ -344,6 +360,7 @@ impl RuleSetHandle {
             return false;
         }
         self.set.store(other.set.load_full());
+        self.version.fetch_add(1, Ordering::Release);
         true
     }
 
@@ -353,6 +370,7 @@ impl RuleSetHandle {
             return false;
         }
         self.set.store(Arc::new(set));
+        self.version.fetch_add(1, Ordering::Release);
         true
     }
 
