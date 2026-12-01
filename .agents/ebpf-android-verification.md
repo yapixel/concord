@@ -31,6 +31,14 @@ Unit tests and cross-compilation checks pass without executing kernel BPF map cr
 - **Root cause**: `sing-ebpf` compiles placeholder `BPF_MAP_TYPE_HASH` (`1`) / `max_entries = 1` entries in ELF `maps` sections and rewrites `MapSpec` in Go (`cilium/ebpf`) before creating maps. Because `aya::EbpfLoader` only overrides `max_entries` (not `map_type`, `key_size`, or `map_flags`), these must be patched before loading.
 - **Fix**: `crates/platform/src/ebpf/elf_patch.rs` locates `STT_OBJECT` symbols in the `maps` section via `.symtab`/`.strtab` and rewrites `[type, key_size, max_entries, map_flags]` in each 20-byte `bpf_map_def` before handing bytes to `aya::EbpfLoader::load`.
 
+### 2.4 `BPF_MAP_TYPE_SK_STORAGE` Without BTF & `bpf_link_create` Flags
+- **Observed behavior & failure**:
+  - After ELF patching, `shared_network` and `icmp_echo_reply` loaded, verified, and attached cleanly on Android GKI 6.1.
+  - Both `tc_self_storage` (`tc_storage`) and `cgroup_socket_peer_storage` (`cgroup*_storage*`) failed map creation on BTF-free `.o` assets, triggering automatic fallback to the cookie-map variants (`tc` and `storage: false` `cgroup`). Linux kernel `BPF_MAP_TYPE_SK_STORAGE` requires BTF key/value type IDs.
+  - `cgroup` verified `sb_ebpf_conn4_cookie`, then failed `attach` with ``bpf_link_create` failed` because `aya` uses `bpf_link_create` on Linux >= 5.7 and passing `CgroupAttachMode::AllowMultiple` supplies `BPF_F_ALLOW_MULTI`, which `bpf_cgroup_link_attach` rejects (`flags` must be `0`, i.e., `CgroupAttachMode::Single`).
+  - `socket_assign` passed map creation and verifier, then hit a Tokio panic in `crates/platform/src/ebpf/netns.rs` (`run_netlink` built a `current_thread` runtime directly inside an async `EbpfListener::reconcile` worker thread).
+- **Fix**: `crates/platform/src/ebpf/cgroup.rs` attaches with `CgroupAttachMode::Single` (with fallback to `AllowMultiple`), and `crates/platform/src/ebpf/netns.rs` dispatches `run_netlink` via `std::thread::scope` whenever called from inside a Tokio runtime.
+
 ## 3. Safe Non-Destructive Device Test Protocol
 
 To test eBPF planes on a rooted Android device without disturbing host networking, root cgroups, or active system services:
