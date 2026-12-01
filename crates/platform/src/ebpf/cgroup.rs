@@ -214,7 +214,8 @@ impl CgroupBackend {
             let sock: &mut CgroupSock = prog.try_into().map_err(map_err)?;
             sock.load().map_err(map_err)?;
             let link_id = sock
-                .attach(fd, CgroupAttachMode::AllowMultiple)
+                .attach(fd, CgroupAttachMode::Single)
+                .or_else(|_| sock.attach(fd, CgroupAttachMode::AllowMultiple))
                 .map_err(map_err)?;
             if let Ok(link) = sock.take_link(link_id) {
                 std::mem::forget(link);
@@ -367,7 +368,8 @@ fn attach_sock_addr(
     prog.load()
         .map_err(|err| io::Error::other(format!("verify {prog_name}: {err}")))?;
     let link_id = prog
-        .attach(fd, CgroupAttachMode::AllowMultiple)
+        .attach(fd, CgroupAttachMode::Single)
+        .or_else(|_| prog.attach(fd, CgroupAttachMode::AllowMultiple))
         .map_err(|err| io::Error::other(format!("attach {prog_name}: {err}")))?;
     if let Ok(link) = prog.take_link(link_id) {
         std::mem::forget(link);

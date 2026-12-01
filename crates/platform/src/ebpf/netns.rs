@@ -562,6 +562,23 @@ async fn set_link_up(handle: &Handle, index: u32) -> io::Result<()> {
 
 fn run_netlink<T, F, Fut>(op: F) -> io::Result<T>
 where
+    F: FnOnce(Handle) -> Fut + Send,
+    Fut: std::future::Future<Output = io::Result<T>> + Send,
+    T: Send,
+{
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return std::thread::scope(|scope| {
+            scope
+                .spawn(|| run_netlink_blocking(op))
+                .join()
+                .map_err(|_| io::Error::other("netlink helper thread panicked"))?
+        });
+    }
+    run_netlink_blocking(op)
+}
+
+fn run_netlink_blocking<T, F, Fut>(op: F) -> io::Result<T>
+where
     F: FnOnce(Handle) -> Fut,
     Fut: std::future::Future<Output = io::Result<T>>,
 {
