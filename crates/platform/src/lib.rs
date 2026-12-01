@@ -68,7 +68,10 @@ pub use sockopt::{
 pub use sparse::SparseBuf;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub use splice::SplicePipe;
-pub use tproxy_udp::{TproxyDatagram, bind_foreign_udp, prepare_tproxy_udp, recv_original_dst};
+pub use tproxy_udp::{
+    TproxyDatagram, bind_foreign_udp, bind_foreign_udp_with_fragment, prepare_tproxy_udp,
+    prepare_tproxy_udp_with_fragment, recv_original_dst,
+};
 pub use transparent::{make_transparent, original_dst, prepare_listener};
 pub use udp_batch::{UDP_BATCH, UdpBatch};
 pub use udpbuf::grow_udp_buffers;

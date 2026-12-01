@@ -702,6 +702,7 @@ fn carry_rule_sets(providers: &RuleProviders, previous: &RuleProviders) {
             provider.handle.take_from(&old.handle);
         }
     }
+    providers.notify_changed();
 }
 
 async fn build_outbounds(

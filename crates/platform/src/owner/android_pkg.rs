@@ -33,24 +33,25 @@ pub(crate) fn parse_packages_list(text: &str) -> HashMap<u32, Vec<String>> {
     map
 }
 
-pub fn packages_for_uid(uid: u32) -> Vec<String> {
-    let Ok(meta) = fs::metadata(PACKAGES_LIST_PATH) else {
-        return Vec::new();
-    };
+pub(crate) fn load_packages_by_app_id() -> std::io::Result<HashMap<u32, Vec<String>>> {
+    let meta = fs::metadata(PACKAGES_LIST_PATH)?;
     let stamp = (meta.modified().ok(), meta.len());
     let cache = CACHE.get_or_init(|| Mutex::new(Cache::default()));
     let mut guard = concord_common::sync::lock(cache);
     if guard.stamp.as_ref() != Some(&stamp) {
-        match fs::read_to_string(PACKAGES_LIST_PATH) {
-            Ok(text) => {
-                guard.by_app_id = parse_packages_list(&text);
-                guard.stamp = Some(stamp);
-            }
-            Err(_) => return Vec::new(),
-        }
+        let text = fs::read_to_string(PACKAGES_LIST_PATH)?;
+        guard.by_app_id = parse_packages_list(&text);
+        guard.stamp = Some(stamp);
     }
+    Ok(guard.by_app_id.clone())
+}
+
+pub fn packages_for_uid(uid: u32) -> Vec<String> {
+    let Ok(by_app_id) = load_packages_by_app_id() else {
+        return Vec::new();
+    };
     let app_id = uid % ANDROID_PER_USER_RANGE;
-    guard.by_app_id.get(&app_id).cloned().unwrap_or_default()
+    by_app_id.get(&app_id).cloned().unwrap_or_default()
 }
 
 #[cfg(test)]

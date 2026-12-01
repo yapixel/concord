@@ -116,6 +116,7 @@ pub(crate) struct RuleProviders {
     fetcher: Arc<dyn Fetcher>,
     events: Arc<dyn EventSink>,
     route: Arc<RouteCounters>,
+    changed: Arc<tokio::sync::Notify>,
 }
 
 impl RuleProviders {
@@ -162,7 +163,16 @@ impl RuleProviders {
             fetcher,
             events,
             route,
+            changed: Arc::new(tokio::sync::Notify::new()),
         })
+    }
+
+    pub(crate) fn changed(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.changed)
+    }
+
+    pub(crate) fn notify_changed(&self) {
+        self.changed.notify_waiters();
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<RuleProvider>> {
@@ -235,6 +245,7 @@ impl RuleProviders {
             tracing::warn!("[Provider] {}: {warning}", provider.def.name);
         }
         provider.handle.store(parsed.set);
+        self.changed.notify_waiters();
         Ok(bytes)
     }
 
@@ -275,6 +286,7 @@ impl RuleProviders {
             }
             provider.handle.store(parsed.set);
             provider.remember(None, SystemTime::now());
+            self.changed.notify_waiters();
             return Ok(false);
         }
         if !provider.def.fallback.is_empty() {
@@ -283,6 +295,7 @@ impl RuleProviders {
                 tracing::warn!("[Provider] {}: {warning}", provider.def.name);
             }
             provider.handle.store(parsed.set);
+            self.changed.notify_waiters();
         }
         if let Some(path) = &provider.path
             && let Ok(bytes) = tokio::fs::read(path).await

@@ -3,12 +3,14 @@
     reason = "Fixed-size MAC and LPM byte buffers verified against ABI constants"
 )]
 
+use std::collections::HashMap as StdHashMap;
 use std::ffi::CString;
 use std::io;
 use std::net::SocketAddr;
+use std::os::fd::BorrowedFd;
 use std::sync::{Arc, Mutex};
 
-use aya::maps::{Array, HashMap, MapData, SockMap};
+use aya::maps::{Array, HashMap, MapData, SkStorage, SockMap};
 use aya::programs::tc::{self, NlOptions, SchedClassifier, TcAttach, TcAttachType, TcHandle};
 use aya::{Ebpf, EbpfLoader};
 use concord_common::RawSocket;
@@ -18,33 +20,53 @@ use ipnetwork::IpNetwork;
 use super::abi::{
     DEFAULT_TC_ROUTING_MARK, SELF_BYPASS_CAP, SO_COOKIE_OPT, SOCKET_METADATA_SELF_BYPASS,
     TC_ASSIGNMENT_CAP_ANDROID, TC_ASSIGNMENT_CAP_LINUX, TC_FLAG_IPV4, TC_FLAG_LOCAL_BYPASS_IPV4,
-    TC_FLAG_LOCAL_BYPASS_IPV6, TC_FLAG_LOCAL_BYPASS_PORT, TC_FLAG_LOCAL_IPV6, TC_FLAG_SHARED_IPV6,
-    TC_FLAG_TCP, TC_FLAG_UDP, TC_NETWORK_GEN_MASK, TcAssignKey, TcAssignValue, TcControl,
-    TcReturnValue, split_cidrs,
+    TC_FLAG_LOCAL_BYPASS_IPV6, TC_FLAG_LOCAL_IPV6, TC_FLAG_SHARED_BYPASS_IPV4,
+    TC_FLAG_SHARED_BYPASS_IPV6, TC_FLAG_SHARED_IPV6, TC_FLAG_TCP, TC_FLAG_UDP, TC_NETWORK_GEN_MASK,
+    TcAssignKey, TcAssignValue, TcControl, TcReturnValue, split_cidrs,
 };
+use super::android_uid::ResolvedUidPolicy;
+use super::assets::{BpfObject, load_bpf_bytes};
 use super::policy::{
-    map_err, populate_static_policies, replace_ports, sync_lpm4_gate, sync_lpm6_gate,
+    compile_port_actions, map_err, populate_static_policies, private_bypass_networks,
+    replace_ports, sync_lpm4_gate, sync_lpm6_gate,
 };
-use super::{EbpfConfig, EbpfPortRange, validate_iface_name};
+use super::rule_set_sync::ScopeBypassSync;
+use super::{EbpfConfig, EbpfDnsMode, EbpfPortRange, validate_iface_name};
 use crate::Platform;
-
-#[cfg(target_endian = "little")]
-const TC_BPF_ELF: &[u8] = include_bytes!("../../assets/ebpf/tc_bpfel.o");
 
 const IDLE_FLOW_TIMEOUT_NS: u64 = 120_000_000_000;
 const MONOTONIC_CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
 
 pub struct SelfBypassHandle {
     sockets: Mutex<HashMap<MapData, u64, u32>>,
+    sk_storage: Mutex<Option<SkStorage<MapData, u32>>>,
 }
 
 impl SelfBypassHandle {
+    pub(crate) fn new(
+        sockets: HashMap<MapData, u64, u32>,
+        sk_storage: Option<SkStorage<MapData, u32>>,
+    ) -> Self {
+        SelfBypassHandle {
+            sockets: Mutex::new(sockets),
+            sk_storage: Mutex::new(sk_storage),
+        }
+    }
+
     pub fn register_socket(&self, raw: RawSocket) {
         let Ok(fd) = libc::c_int::try_from(raw.0) else {
             return;
         };
         if fd < 0 {
             return;
+        }
+        {
+            let mut storage = lock(&self.sk_storage);
+            if let Some(sk_map) = storage.as_mut() {
+                // SAFETY: `fd` is validated non-negative and remains open during `register_socket`.
+                let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+                let _ = sk_map.insert(&borrowed, &SOCKET_METADATA_SELF_BYPASS, 0);
+            }
         }
         let mut cookie: u64 = 0;
         let mut len = std::mem::size_of::<u64>() as libc::socklen_t;
@@ -70,8 +92,26 @@ pub struct TcAttachSpec {
     pub iface: String,
     pub ifindex: u32,
     pub egress: bool,
+    pub handle: u32,
     pub prog_name: String,
     pub priority: u16,
+}
+
+pub(crate) fn reconcile_tc_with_bpf(
+    bpf: &mut Ebpf,
+    current: &mut Vec<TcAttachment>,
+    desired: &[TcAttachSpec],
+) -> io::Result<()> {
+    current.retain(|att| desired.iter().any(|spec| spec == &att.spec));
+    let missing = plan_missing_attachments(current, desired);
+    if missing.is_empty() {
+        return Ok(());
+    }
+    for spec in missing {
+        let att = attach_tc_prog(bpf, &spec)?;
+        current.push(att);
+    }
+    Ok(())
 }
 
 pub struct TcAttachment {
@@ -96,30 +136,56 @@ pub struct TcBackend {
     bpf: Mutex<Ebpf>,
     self_bypass: Arc<SelfBypassHandle>,
     control: Mutex<TcControl>,
-    base_local_bypass_ports: Vec<EbpfPortRange>,
-    base_local_bypass_cidrs: Vec<IpNetwork>,
+    base_local_port_actions: StdHashMap<(u8, u16), u8>,
+    local_bypass_sync: Mutex<ScopeBypassSync>,
+    shared_bypass_sync: Mutex<ScopeBypassSync>,
     vpn_bypass_ports: Vec<EbpfPortRange>,
     vpn_bypass_cidrs: Vec<IpNetwork>,
-    enable_tcp: bool,
-    enable_udp: bool,
+    local_dns_mode: EbpfDnsMode,
+    vpn_enable_tcp: bool,
+    vpn_enable_udp: bool,
     vpn_ready: Mutex<bool>,
     legacy_tcp: bool,
 }
 
 impl TcBackend {
-    pub fn load(config: &EbpfConfig, platform: &dyn Platform) -> io::Result<Self> {
+    pub fn load(
+        config: &EbpfConfig,
+        uid_policy: &ResolvedUidPolicy,
+        platform: &dyn Platform,
+    ) -> io::Result<Self> {
+        if config.local.enable {
+            match Self::load_variant(config, uid_policy, platform, BpfObject::TcStorage) {
+                Ok(backend) => return Ok(backend),
+                Err(err) => {
+                    tracing::info!(
+                        "tc_storage eBPF object unavailable, falling back to cookie-based tc object: {err}"
+                    );
+                }
+            }
+        }
+        Self::load_variant(config, uid_policy, platform, BpfObject::Tc)
+    }
+
+    fn load_variant(
+        config: &EbpfConfig,
+        uid_policy: &ResolvedUidPolicy,
+        platform: &dyn Platform,
+        variant: BpfObject,
+    ) -> io::Result<Self> {
         let assign_cap = if cfg!(target_os = "android") {
             TC_ASSIGNMENT_CAP_ANDROID
         } else {
             TC_ASSIGNMENT_CAP_LINUX
         };
+        let tc_elf = load_bpf_bytes(variant)?;
         let mut bpf = EbpfLoader::new()
             .map_max_entries("tc_assignment", assign_cap)
             .map_max_entries("tc_assignment_claim", assign_cap)
             .map_max_entries("tc_self_sockets", SELF_BYPASS_CAP)
             .map_max_entries("tc_return", assign_cap)
             .map_max_entries("tc_return_frag", assign_cap.min(1024))
-            .load(TC_BPF_ELF)
+            .load(&tc_elf)
             .map_err(|err| io::Error::other(format!("load tc eBPF object: {err}")))?;
 
         let self_map = bpf
@@ -127,6 +193,14 @@ impl TcBackend {
             .ok_or_else(|| io::Error::other("missing tc_self_sockets map"))?;
         let self_hash = HashMap::<MapData, u64, u32>::try_from(self_map)
             .map_err(|err| io::Error::other(format!("wrap tc_self_sockets: {err}")))?;
+        let sk_storage = if variant == BpfObject::TcStorage {
+            bpf.take_map("tc_self_storage")
+                .map(SkStorage::<MapData, u32>::try_from)
+                .transpose()
+                .map_err(|err| io::Error::other(format!("wrap tc_self_storage: {err}")))?
+        } else {
+            None
+        };
 
         let mut flags = 0u32;
         if config.local.enable || config.shared.enable {
@@ -157,27 +231,52 @@ impl TcBackend {
             reserved: 0,
         };
 
+        let enable_tcp = config.local.enable_tcp || !config.local.enable;
+        let enable_udp = config.local.enable_udp || !config.local.enable;
+        let base_local_port_actions = compile_port_actions(
+            &config.local.bypass_ports,
+            config.local.dns_mode,
+            enable_tcp,
+            enable_udp,
+        );
+        let mut static_local = config.local.bypass_cidrs.clone();
+        if config.local.bypass_private_address {
+            static_local.extend(private_bypass_networks());
+        }
+        let mut static_shared = config.shared.bypass_cidrs.clone();
+        if config.shared.bypass_private_address {
+            static_shared.extend(private_bypass_networks());
+        }
+        let local_bypass_sync = ScopeBypassSync::new(
+            &static_local,
+            &config.local.vpn_server_bypass.cidrs,
+            &config.local_bypass_rule_set_cidrs,
+        );
+        let shared_bypass_sync =
+            ScopeBypassSync::new(&static_shared, &[], &config.shared_bypass_rule_set_cidrs);
+
         let mut backend = TcBackend {
             bpf: Mutex::new(bpf),
-            self_bypass: Arc::new(SelfBypassHandle {
-                sockets: Mutex::new(self_hash),
-            }),
+            self_bypass: Arc::new(SelfBypassHandle::new(self_hash, sk_storage)),
             control: Mutex::new(control),
-            base_local_bypass_ports: config.local.bypass_ports.clone(),
-            base_local_bypass_cidrs: config.local.bypass_cidrs.clone(),
+            base_local_port_actions,
+            local_bypass_sync: Mutex::new(local_bypass_sync),
+            shared_bypass_sync: Mutex::new(shared_bypass_sync),
             vpn_bypass_ports: config.local.vpn_server_bypass.ports.clone(),
             vpn_bypass_cidrs: config.local.vpn_server_bypass.cidrs.clone(),
-            enable_tcp: config.local.enable_tcp || !config.local.enable,
-            enable_udp: config.local.enable_udp || !config.local.enable,
+            local_dns_mode: config.local.dns_mode,
+            vpn_enable_tcp: config.local.vpn_server_bypass.enable_tcp,
+            vpn_enable_udp: config.local.vpn_server_bypass.enable_udp,
             vpn_ready: Mutex::new(false),
             legacy_tcp: false,
         };
         let extra = populate_static_policies(
             &mut lock(&backend.bpf),
             config,
+            uid_policy,
             platform,
-            backend.enable_tcp,
-            backend.enable_udp,
+            enable_tcp,
+            enable_udp,
         )?;
         lock(&backend.control).flags |= extra;
         backend.load_programs()?;
@@ -281,6 +380,7 @@ impl TcBackend {
             iface: ifname.to_string(),
             ifindex: read_iface_index(ifname),
             egress: false,
+            handle: 0x7000,
             prog_name: prog_name.to_string(),
             priority,
         };
@@ -297,46 +397,64 @@ impl TcBackend {
             return Ok(());
         }
         let mut bpf = lock(&self.bpf);
-        let (v4_all, v6_all) = if ready {
-            let mut merged = self.base_local_bypass_cidrs.clone();
-            merged.extend(self.vpn_bypass_cidrs.iter().copied());
-            split_cidrs(&merged)
-        } else {
-            split_cidrs(&self.base_local_bypass_cidrs)
-        };
-        let mut ports = self.base_local_bypass_ports.clone();
-        if ready {
-            ports.extend(self.vpn_bypass_ports.iter().copied());
-        }
+        let mut sync_state = lock(&self.local_bypass_sync);
+        sync_state.set_vpn_ready_state(ready);
+        let keep4 = sync_state.keep_v4_entries();
+        let keep6 = sync_state.keep_v6_entries();
+        let has_v4 = sync_state.has_any_v4();
+        let has_v6 = sync_state.has_any_v6();
+        drop(sync_state);
+
         replace_ports(
             bpf.map_mut("tc_local_bypass_port"),
             &self.vpn_bypass_ports,
-            &self.base_local_bypass_ports,
+            &self.base_local_port_actions,
+            self.local_dns_mode,
             ready,
-            self.enable_tcp,
-            self.enable_udp,
+            self.vpn_enable_tcp,
+            self.vpn_enable_udp,
         )?;
         let (vp4, vp6) = split_cidrs(&self.vpn_bypass_cidrs);
-        sync_lpm4_gate(bpf.map_mut("tc_local_bypass_ipv4"), &vp4, &v4_all, ready)?;
-        sync_lpm6_gate(bpf.map_mut("tc_local_bypass_ipv6"), &vp6, &v6_all, ready)?;
+        sync_lpm4_gate(bpf.map_mut("tc_local_bypass_ipv4"), &vp4, &keep4, ready)?;
+        sync_lpm6_gate(bpf.map_mut("tc_local_bypass_ipv6"), &vp6, &keep6, ready)?;
         {
             let mut ctl = lock(&self.control);
-            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_PORT, !ports.is_empty());
-            set_flag_bit(
-                &mut ctl.flags,
-                TC_FLAG_LOCAL_BYPASS_IPV4,
-                !v4_all.is_empty(),
-            );
-            set_flag_bit(
-                &mut ctl.flags,
-                TC_FLAG_LOCAL_BYPASS_IPV6,
-                !v6_all.is_empty(),
-            );
+            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV4, has_v4);
+            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV6, has_v6);
         }
         drop(bpf);
         self.write_control()?;
         *prev = ready;
         Ok(())
+    }
+
+    pub fn update_bypass_rule_sets(
+        &self,
+        local_cidrs: &[IpNetwork],
+        shared_cidrs: &[IpNetwork],
+    ) -> io::Result<()> {
+        let mut bpf = lock(&self.bpf);
+        let (l4, l6) = {
+            let mut state = lock(&self.local_bypass_sync);
+            let l4 = state.sync_dynamic_v4(bpf.map_mut("tc_local_bypass_ipv4"), local_cidrs)?;
+            let l6 = state.sync_dynamic_v6(bpf.map_mut("tc_local_bypass_ipv6"), local_cidrs)?;
+            (l4, l6)
+        };
+        let (s4, s6) = {
+            let mut state = lock(&self.shared_bypass_sync);
+            let s4 = state.sync_dynamic_v4(bpf.map_mut("tc_shared_bypass_ipv4"), shared_cidrs)?;
+            let s6 = state.sync_dynamic_v6(bpf.map_mut("tc_shared_bypass_ipv6"), shared_cidrs)?;
+            (s4, s6)
+        };
+        {
+            let mut ctl = lock(&self.control);
+            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV4, l4);
+            set_flag_bit(&mut ctl.flags, TC_FLAG_LOCAL_BYPASS_IPV6, l6);
+            set_flag_bit(&mut ctl.flags, TC_FLAG_SHARED_BYPASS_IPV4, s4);
+            set_flag_bit(&mut ctl.flags, TC_FLAG_SHARED_BYPASS_IPV6, s6);
+        }
+        drop(bpf);
+        self.write_control()
     }
 
     pub fn build_host_attach_specs(
@@ -359,6 +477,7 @@ impl TcBackend {
                 iface: iface.to_string(),
                 ifindex: read_iface_index(iface),
                 egress: true,
+                handle: 0x7001,
                 prog_name: prog_name.to_string(),
                 priority,
             });
@@ -377,6 +496,7 @@ impl TcBackend {
                 iface: iface.to_string(),
                 ifindex: read_iface_index(iface),
                 egress: false,
+                handle: 0x7000,
                 prog_name: prog_name.to_string(),
                 priority,
             });
@@ -389,6 +509,7 @@ impl TcBackend {
                 iface: iface.to_string(),
                 ifindex: read_iface_index(iface),
                 egress: false,
+                handle: 0x7000,
                 prog_name: "sing_ebpf_tc_isolated_return".to_string(),
                 priority,
             });
@@ -401,19 +522,8 @@ impl TcBackend {
         current: &mut Vec<TcAttachment>,
         desired: &[TcAttachSpec],
     ) -> io::Result<()> {
-        // Drop removed or recreated attachments first so qdisc slots are freed before re-attaching,
-        // while keeping unchanged interfaces attached with zero traffic gap.
-        current.retain(|att| desired.iter().any(|spec| spec == &att.spec));
-        let missing = plan_missing_attachments(current, desired);
-        if missing.is_empty() {
-            return Ok(());
-        }
         let mut bpf = lock(&self.bpf);
-        for spec in missing {
-            let att = attach_tc_prog(&mut bpf, &spec)?;
-            current.push(att);
-        }
-        Ok(())
+        reconcile_tc_with_bpf(&mut bpf, current, desired)
     }
 
     pub fn lookup_assignment(
@@ -506,7 +616,7 @@ fn attach_tc_prog(bpf: &mut Ebpf, spec: &TcAttachSpec) -> io::Result<TcAttachmen
     } else {
         TcAttachType::Ingress
     };
-    let handle = TcHandle::from(0x7000u32 + u32::from(spec.egress));
+    let handle = TcHandle::from(spec.handle);
     let prog: &mut SchedClassifier = bpf
         .program_mut(&spec.prog_name)
         .ok_or_else(|| io::Error::other(format!("missing BPF program {}", spec.prog_name)))?
@@ -537,7 +647,7 @@ fn attach_tc_prog(bpf: &mut Ebpf, spec: &TcAttachSpec) -> io::Result<TcAttachmen
     Ok(TcAttachment { spec: spec.clone() })
 }
 
-fn read_iface_index(iface: &str) -> u32 {
+pub(crate) fn read_iface_index(iface: &str) -> u32 {
     if validate_iface_name(iface).is_err() {
         return 0;
     }
@@ -551,7 +661,7 @@ fn is_ethernet_arphrd(arphrd: u32) -> bool {
     arphrd == 1
 }
 
-fn interface_has_ethernet(iface: &str) -> bool {
+pub(crate) fn interface_has_ethernet(iface: &str) -> bool {
     let path = format!("/sys/class/net/{iface}/type");
     std::fs::read_to_string(path)
         .ok()

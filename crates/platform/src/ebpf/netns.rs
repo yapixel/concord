@@ -17,7 +17,10 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 use super::abi::DEFAULT_TC_ROUTING_MARK;
 use super::{EbpfSocketBundle, validate_iface_name};
-use crate::{make_transparent, prepare_listener, prepare_tproxy_udp};
+use crate::{
+    bind_foreign_udp_with_fragment, make_transparent, prepare_listener,
+    prepare_tproxy_udp_with_fragment,
+};
 
 static VETH_SEQ: AtomicU32 = AtomicU32::new(1);
 
@@ -110,16 +113,17 @@ impl NetNsWorker {
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?
     }
 
-    pub fn bind_listeners(&self, ipv6: bool) -> io::Result<EbpfSocketBundle> {
-        self.run_in_priv_ns(move || bind_listeners_in_ns(ipv6))
+    pub fn bind_listeners(&self, ipv6: bool, udp_fragment: bool) -> io::Result<EbpfSocketBundle> {
+        self.run_in_priv_ns(move || bind_listeners_in_ns(ipv6, udp_fragment))
     }
 
     pub fn bind_foreign_udp(
         &self,
         from: SocketAddr,
         to: SocketAddr,
+        udp_fragment: bool,
     ) -> io::Result<std::net::UdpSocket> {
-        self.run_in_priv_ns(move || crate::bind_foreign_udp(from, to))
+        self.run_in_priv_ns(move || bind_foreign_udp_with_fragment(from, to, udp_fragment))
     }
 
     pub fn setup_isolated_delivery(
@@ -356,7 +360,7 @@ fn configure_priv_veth(
     })
 }
 
-fn bind_listeners_in_ns(ipv6: bool) -> io::Result<EbpfSocketBundle> {
+pub(crate) fn bind_listeners_in_ns(ipv6: bool, udp_fragment: bool) -> io::Result<EbpfSocketBundle> {
     let tcp4 = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
     prepare_listener(&tcp4, false)?;
     make_transparent(&tcp4, false)?;
@@ -384,7 +388,7 @@ fn bind_listeners_in_ns(ipv6: bool) -> io::Result<EbpfSocketBundle> {
 
     let udp4 = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     udp4.set_reuse_address(true)?;
-    prepare_tproxy_udp(&udp4, false)?;
+    prepare_tproxy_udp_with_fragment(&udp4, false, udp_fragment)?;
     udp4.bind(&SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).into())?;
     udp4.set_nonblocking(true)?;
 
@@ -392,7 +396,7 @@ fn bind_listeners_in_ns(ipv6: bool) -> io::Result<EbpfSocketBundle> {
         let s = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
         s.set_only_v6(true)?;
         s.set_reuse_address(true)?;
-        prepare_tproxy_udp(&s, true)?;
+        prepare_tproxy_udp_with_fragment(&s, true, udp_fragment)?;
         s.bind(&SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, port, 0, 0)).into())?;
         s.set_nonblocking(true)?;
         Some(s.into())

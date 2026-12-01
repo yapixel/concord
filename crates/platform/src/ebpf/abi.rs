@@ -41,6 +41,23 @@ pub const TC_FLAG_SHARED_BYPASS_IPV4: u32 = 1 << 22;
 pub const TC_FLAG_SHARED_BYPASS_IPV6: u32 = 1 << 23;
 
 pub const PORT_ACTION_PASS: u8 = 1;
+pub const PORT_ACTION_INTERCEPT: u8 = 2;
+pub const PORT_ACTION_AFTER_SELECTORS: u8 = 4;
+
+pub const ICMP_FLAG_ENABLED: u32 = 1 << 0;
+pub const ICMP_FLAG_IPV4: u32 = 1 << 1;
+pub const ICMP_FLAG_LOCAL_IPV6: u32 = 1 << 2;
+pub const ICMP_FLAG_SHARED_IPV6: u32 = 1 << 3;
+
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct IcmpEchoReplyControl {
+    pub flags: u32,
+}
+
+const _: () = assert!(size_of::<IcmpEchoReplyControl>() == 4);
+// SAFETY: 4-byte plain integer C ABI struct.
+unsafe impl Pod for IcmpEchoReplyControl {}
 pub const TC_PATH_SHARED: u8 = 1;
 pub const TC_PATH_DELIVERY: u8 = 2;
 pub const TC_RETURN_RETIRING: u32 = 0x8000_0000;

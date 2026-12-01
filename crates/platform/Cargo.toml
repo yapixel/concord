@@ -25,6 +25,7 @@ libc = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 aya = { workspace = true }
+flate2 = { workspace = true }
 futures-util = { workspace = true }
 rtnetlink = { workspace = true }
 

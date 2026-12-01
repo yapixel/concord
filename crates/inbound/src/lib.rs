@@ -16,7 +16,7 @@ mod udp;
 
 use std::io;
 
-pub use ebpf::EbpfListener;
+pub use ebpf::{EbpfEnv, EbpfListener};
 pub use listeners::{Bound, Listeners};
 pub use spec::{Cidr, ListenSpec, parse_credential};
 pub use transparent::{PlatformTransparent, TproxyDatagram, Transparent};

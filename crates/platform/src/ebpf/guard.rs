@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use concord_common::sync::lock;
 
+use super::android_uid::{apply_resolved_to_local, resolve_local_uid_policy};
 use super::{EbpfLocalConfig, EbpfVpnServerBypassConfig, validate_iface_name};
 use crate::netinfo;
 
@@ -60,10 +61,13 @@ impl AndroidEgressGuard {
         if !local_iface.is_empty() {
             validate_iface_name(local_iface)?;
         }
+        let effective_local = resolve_local_uid_policy(local)
+            .map(|r| apply_resolved_to_local(local, &r))
+            .unwrap_or_else(|_| local.clone());
         let app_uids = android_app_uid_ranges();
-        let v4_rules = self.build_rules(local_iface, IPV4_UNROUTED, &app_uids, local);
+        let v4_rules = self.build_rules(local_iface, IPV4_UNROUTED, &app_uids, &effective_local);
         let v6_rules = if self.ipv6 {
-            self.build_rules(local_iface, IPV6_UNROUTED, &app_uids, local)
+            self.build_rules(local_iface, IPV6_UNROUTED, &app_uids, &effective_local)
         } else {
             String::new()
         };
@@ -403,8 +407,7 @@ mod tests {
         let monitor = VpnReadinessMonitor::new(EbpfVpnServerBypassConfig {
             enable: true,
             vpn_interface_address: vec!["10.66.0.0/16".parse().unwrap()],
-            ports: Vec::new(),
-            cidrs: Vec::new(),
+            ..Default::default()
         });
         assert!(!monitor.addr_eligible("192.168.1.2".parse().unwrap()));
         assert!(monitor.addr_eligible("10.66.0.2".parse().unwrap()));

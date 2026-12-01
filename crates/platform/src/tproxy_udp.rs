@@ -20,8 +20,12 @@ mod linux {
     const IP_ORIGDSTADDR: libc::c_int = 20;
     const IPV6_ORIGDSTADDR: libc::c_int = 74;
 
-    fn set_flag(socket: &Socket, level: libc::c_int, option: libc::c_int) -> io::Result<()> {
-        let value: libc::c_int = 1;
+    fn set_int_opt(
+        socket: &Socket,
+        level: libc::c_int,
+        option: libc::c_int,
+        value: libc::c_int,
+    ) -> io::Result<()> {
         // SAFETY: pointer and length describe `value`; the descriptor belongs to `socket`.
         let rc = unsafe {
             libc::setsockopt(
@@ -39,13 +43,40 @@ mod linux {
         }
     }
 
-    pub fn prepare(socket: &Socket, is_v6: bool) -> io::Result<()> {
+    fn set_flag(socket: &Socket, level: libc::c_int, option: libc::c_int) -> io::Result<()> {
+        set_int_opt(socket, level, option, 1)
+    }
+
+    fn apply_udp_fragment(socket: &Socket, is_v6: bool, allow_fragment: bool) -> io::Result<()> {
+        let v4_val = if allow_fragment {
+            libc::IP_PMTUDISC_DONT
+        } else {
+            libc::IP_PMTUDISC_DO
+        };
+        match set_int_opt(socket, libc::SOL_IP, libc::IP_MTU_DISCOVER, v4_val) {
+            Ok(()) => {}
+            Err(err) if !allow_fragment && err.raw_os_error() == Some(libc::EOPNOTSUPP) => {}
+            Err(err) => return Err(err),
+        }
+        if is_v6 {
+            let v6_val = if allow_fragment {
+                libc::IPV6_PMTUDISC_DONT
+            } else {
+                libc::IPV6_PMTUDISC_DO
+            };
+            set_int_opt(socket, libc::SOL_IPV6, libc::IPV6_MTU_DISCOVER, v6_val)?;
+        }
+        Ok(())
+    }
+
+    pub fn prepare(socket: &Socket, is_v6: bool, allow_fragment: bool) -> io::Result<()> {
         socket.set_ip_transparent_v4(true)?;
         set_flag(socket, libc::SOL_IP, IP_ORIGDSTADDR)?;
         if is_v6 {
             socket.set_ip_transparent_v6(true)?;
             set_flag(socket, libc::SOL_IPV6, IPV6_ORIGDSTADDR)?;
         }
+        apply_udp_fragment(socket, is_v6, allow_fragment)?;
         // mihomo asks for the TOS byte too and carries on without it when refused.
         if set_flag(socket, libc::SOL_IP, libc::IP_RECVTOS).is_ok() && is_v6 {
             let _ = set_flag(socket, libc::SOL_IPV6, libc::IPV6_RECVTCLASS);
@@ -54,17 +85,23 @@ mod linux {
     }
 
     /// Bound to a foreign `from` and connected to `to`, so what it sends looks sent by `from`.
-    pub fn bind_foreign(from: SocketAddr, to: SocketAddr) -> io::Result<std::net::UdpSocket> {
+    pub fn bind_foreign(
+        from: SocketAddr,
+        to: SocketAddr,
+        allow_fragment: bool,
+    ) -> io::Result<std::net::UdpSocket> {
         if from.is_ipv4() != to.is_ipv4() {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
+        let is_v6 = from.is_ipv6();
         let socket = Socket::new(Domain::for_address(from), Type::DGRAM, None)?;
         socket.set_reuse_address(true)?;
-        if from.is_ipv6() {
+        if is_v6 {
             socket.set_ip_transparent_v6(true)?;
         } else {
             socket.set_ip_transparent_v4(true)?;
         }
+        apply_udp_fragment(&socket, is_v6, allow_fragment)?;
         socket.bind(&from.into())?;
         socket.connect(&to.into())?;
         socket.set_nonblocking(true)?;
@@ -219,17 +256,71 @@ mod linux {
             });
             assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         }
+
+        #[test]
+        fn udp_fragment_toggles_ip_mtu_discover() {
+            let sock = Socket::new(Domain::IPV4, Type::DGRAM, None).unwrap();
+            apply_udp_fragment(&sock, false, false).unwrap();
+            let mut val: libc::c_int = -1;
+            let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: stack integer buffer matches socklen.
+            let rc = unsafe {
+                libc::getsockopt(
+                    sock.as_raw_fd(),
+                    libc::SOL_IP,
+                    libc::IP_MTU_DISCOVER,
+                    std::ptr::from_mut(&mut val).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            assert_eq!(val, libc::IP_PMTUDISC_DO);
+
+            apply_udp_fragment(&sock, false, true).unwrap();
+            let mut val2: libc::c_int = -1;
+            let mut len2 = size_of::<libc::c_int>() as libc::socklen_t;
+            // SAFETY: stack integer buffer matches socklen.
+            let rc2 = unsafe {
+                libc::getsockopt(
+                    sock.as_raw_fd(),
+                    libc::SOL_IP,
+                    libc::IP_MTU_DISCOVER,
+                    std::ptr::from_mut(&mut val2).cast(),
+                    &mut len2,
+                )
+            };
+            assert_eq!(rc2, 0);
+            assert_eq!(val2, libc::IP_PMTUDISC_DONT);
+        }
     }
 }
 
 /// Lets a `TPROXY` UDP socket receive for foreign addresses and see each original destination.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn prepare_tproxy_udp(socket: &Socket, is_v6: bool) -> io::Result<()> {
-    linux::prepare(socket, is_v6)
+    prepare_tproxy_udp_with_fragment(socket, is_v6, false)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn prepare_tproxy_udp_with_fragment(
+    socket: &Socket,
+    is_v6: bool,
+    allow_fragment: bool,
+) -> io::Result<()> {
+    linux::prepare(socket, is_v6, allow_fragment)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn prepare_tproxy_udp(_socket: &Socket, _is_v6: bool) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn prepare_tproxy_udp_with_fragment(
+    _socket: &Socket,
+    _is_v6: bool,
+    _allow_fragment: bool,
+) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -255,10 +346,28 @@ pub fn recv_original_dst(_socket: &UdpSocket, _buf: &mut [u8]) -> io::Result<Tpr
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn bind_foreign_udp(from: SocketAddr, to: SocketAddr) -> io::Result<StdUdpSocket> {
-    linux::bind_foreign(from, to)
+    bind_foreign_udp_with_fragment(from, to, false)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn bind_foreign_udp_with_fragment(
+    from: SocketAddr,
+    to: SocketAddr,
+    allow_fragment: bool,
+) -> io::Result<StdUdpSocket> {
+    linux::bind_foreign(from, to, allow_fragment)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn bind_foreign_udp(_from: SocketAddr, _to: SocketAddr) -> io::Result<StdUdpSocket> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn bind_foreign_udp_with_fragment(
+    _from: SocketAddr,
+    _to: SocketAddr,
+    _allow_fragment: bool,
+) -> io::Result<StdUdpSocket> {
     Err(io::ErrorKind::Unsupported.into())
 }

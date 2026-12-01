@@ -25,7 +25,7 @@ const DEFAULT_INET4: &str = "198.18.0.1/30";
 const DEFAULT_INET6: &str = "fdfe:dcba:9876::1/126";
 
 /// What the TUN device asks of DNS, against whichever config is in force.
-struct TunnelDns(Tunnel);
+pub(crate) struct TunnelDns(pub(crate) Tunnel);
 
 /// mihomo's order: the core's dials bind past the device before its routes go in, and follow
 /// the routing table again only once the routes are gone. Sessions and resolver connections
