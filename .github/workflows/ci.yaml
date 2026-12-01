@@ -90,12 +90,21 @@ jobs:
 
       - name: Verify embedded BTF-free eBPF ELF
         run: |
-          test -s crates/platform/assets/ebpf/tc_bpfel.o
-          if readelf -S crates/platform/assets/ebpf/tc_bpfel.o | grep -q '\.BTF'; then
-            echo "error: tc_bpfel.o must not contain a .BTF section"
-            exit 1
-          fi
-          readelf -h crates/platform/assets/ebpf/tc_bpfel.o | grep -q 'little endian'
+          shopt -s nullglob
+          assets=(crates/platform/assets/ebpf/*.o.gz)
+          test "${#assets[@]}" -eq 12
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          for asset in "${assets[@]}"; do
+            test -s "$asset"
+            gzip -dc "$asset" > "$tmp"
+            test -s "$tmp"
+            if readelf -S "$tmp" | grep -q '\.BTF'; then
+              echo "error: $asset must not contain a .BTF section"
+              exit 1
+            fi
+            readelf -h "$tmp" | grep -q 'little endian'
+          done
 
       - name: Check dependencies
         run: cargo deny check
