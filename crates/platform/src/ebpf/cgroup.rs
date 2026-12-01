@@ -7,7 +7,7 @@ use std::collections::HashMap as StdHashMap;
 use std::fs::File;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +45,46 @@ const CGROUP_REDIRECT_V4_MASK: u32 = 0x0000_ffff;
 const CGROUP_REDIRECT_V6_PREFIX: [u8; 8] = [0xfc, 0x00, 0x5e, 0xb6, 0x00, 0x01, 0x00, 0x00];
 const DEFAULT_UDP_TIMEOUT_SECS: u32 = 120;
 
+const BPF_CMD_PROG_ATTACH: libc::c_long = 8;
+const BPF_CMD_PROG_DETACH: libc::c_long = 9;
+const BPF_CMD_PROG_QUERY: libc::c_long = 18;
+const BPF_FLAG_ALLOW_MULTI: u32 = 2;
+
+const ATTACH_INET4_CONNECT: u32 = 10;
+const ATTACH_INET6_CONNECT: u32 = 11;
+const ATTACH_UDP4_SENDMSG: u32 = 14;
+const ATTACH_UDP6_SENDMSG: u32 = 15;
+const ATTACH_UDP4_RECVMSG: u32 = 19;
+const ATTACH_UDP6_RECVMSG: u32 = 20;
+const ATTACH_INET4_GETPEERNAME: u32 = 29;
+const ATTACH_INET6_GETPEERNAME: u32 = 30;
+const ATTACH_INET_SOCK_RELEASE: u32 = 34;
+
+#[repr(C)]
+struct BpfProgAttachAttr {
+    target_fd: u32,
+    attach_bpf_fd: u32,
+    attach_type: u32,
+    attach_flags: u32,
+    replace_bpf_fd: u32,
+}
+
+#[repr(C)]
+struct BpfProgQueryAttr {
+    target_fd: u32,
+    attach_type: u32,
+    query_flags: u32,
+    attach_flags: u32,
+    prog_ids: u64,
+    prog_cnt: u32,
+    prog_attach_flags: u64,
+}
+
+struct LegacyCgroupAttachment {
+    attach_type: u32,
+    prog_fd: RawFd,
+}
+
 pub(crate) struct CgroupBackend {
     bpf: Mutex<Ebpf>,
     self_bypass: Arc<SelfBypassHandle>,
@@ -52,8 +92,18 @@ pub(crate) struct CgroupBackend {
     bypass_sync: Mutex<ScopeBypassSync>,
     udp_reply_tokens: Mutex<StdHashMap<(SocketAddr, SocketAddr), SocketAddr>>,
     cgroup_path: PathBuf,
-    _cgroup_dir: File,
+    cgroup_dir: File,
+    legacy_attachments: Vec<LegacyCgroupAttachment>,
     variant: CgroupVariant,
+}
+
+impl Drop for CgroupBackend {
+    fn drop(&mut self) {
+        let cgroup_fd = self.cgroup_dir.as_raw_fd();
+        for att in self.legacy_attachments.drain(..) {
+            let _ = bpf_prog_detach(cgroup_fd, att.prog_fd, att.attach_type);
+        }
+    }
 }
 
 impl CgroupBackend {
@@ -64,7 +114,7 @@ impl CgroupBackend {
         listener_port: u16,
     ) -> io::Result<Self> {
         let cgroup_path = resolve_cgroup_mount_path(&config.local.cgroup_path)?;
-        let cgroup_dir = File::open(&cgroup_path).map_err(|err| {
+        let _ = File::open(&cgroup_path).map_err(|err| {
             io::Error::new(
                 err.kind(),
                 format!("open cgroup2 path {}: {err}", cgroup_path.display()),
@@ -84,7 +134,7 @@ impl CgroupBackend {
                 variant,
                 tgid.unwrap_or(0),
             ) {
-                Ok(mut backend) => match backend.attach_programs(&cgroup_dir, config) {
+                Ok(mut backend) => match backend.attach_programs(config) {
                     Ok(()) => return Ok(backend),
                     Err(err) => {
                         tracing::debug!("cgroup attach failed for {variant:?}: {err}");
@@ -168,14 +218,14 @@ impl CgroupBackend {
             bypass_sync: Mutex::new(bypass_sync),
             udp_reply_tokens: Mutex::new(StdHashMap::new()),
             cgroup_path: cgroup_path.clone(),
-            _cgroup_dir: dir_handle,
+            cgroup_dir: dir_handle,
+            legacy_attachments: Vec::new(),
             variant,
         })
     }
 
-    fn attach_programs(&mut self, cgroup_dir: &File, config: &EbpfConfig) -> io::Result<()> {
-        let mut bpf = lock(&self.bpf);
-        let fd = cgroup_dir.as_fd();
+    fn attach_programs(&mut self, config: &EbpfConfig) -> io::Result<()> {
+        let cgroup_fd = self.cgroup_dir.as_raw_fd();
         let ipv6 = config.local.ipv6;
         let conn4_name = match (config.local.enable_tcp, config.local.enable_udp) {
             (true, false) => "sb_ebpf_conn4_cookie_tcp",
@@ -190,12 +240,12 @@ impl CgroupBackend {
             (false, false, true) => "sb_ebpf_conn6_mapped_cookie_udp",
             (false, _, _) => "sb_ebpf_conn6_mapped_cookie",
         };
-        attach_sock_addr(&mut bpf, conn4_name, fd)?;
-        attach_sock_addr(&mut bpf, conn6_name, fd)?;
 
+        let mut required = vec![
+            (conn4_name, ATTACH_INET4_CONNECT),
+            (conn6_name, ATTACH_INET6_CONNECT),
+        ];
         if config.local.enable_udp {
-            attach_sock_addr(&mut bpf, "sb_ebpf_udp4_cookie", fd)?;
-            attach_sock_addr(&mut bpf, "sb_ebpf_urcv4_c", fd)?;
             let send6 = if ipv6 {
                 "sb_ebpf_udp6_cookie"
             } else {
@@ -206,38 +256,78 @@ impl CgroupBackend {
             } else {
                 "sb_ebpf_urcv6_mapped_c"
             };
-            attach_sock_addr(&mut bpf, send6, fd)?;
-            attach_sock_addr(&mut bpf, recv6, fd)?;
+            required.extend([
+                ("sb_ebpf_udp4_cookie", ATTACH_UDP4_SENDMSG),
+                ("sb_ebpf_urcv4_c", ATTACH_UDP4_RECVMSG),
+                (send6, ATTACH_UDP6_SENDMSG),
+                (recv6, ATTACH_UDP6_RECVMSG),
+            ]);
         }
 
-        if let Some(prog) = bpf.program_mut("sb_ebpf_rel_cookie") {
-            let sock: &mut CgroupSock = prog.try_into().map_err(map_err)?;
-            sock.load().map_err(map_err)?;
-            let link_id = sock
-                .attach(fd, CgroupAttachMode::Single)
-                .or_else(|_| sock.attach(fd, CgroupAttachMode::AllowMultiple))
-                .map_err(map_err)?;
-            if let Ok(link) = sock.take_link(link_id) {
-                std::mem::forget(link);
+        let mut legacy = Vec::new();
+        {
+            let mut bpf = lock(&self.bpf);
+            let borrowed_cg = self.cgroup_dir.as_fd();
+            for (name, attach_type) in required {
+                if let Some(att) =
+                    attach_sock_addr(&mut bpf, name, borrowed_cg, cgroup_fd, attach_type)?
+                {
+                    legacy.push(att);
+                }
+            }
+            if let Some(prog) = bpf.program_mut("sb_ebpf_rel_cookie") {
+                let sock: &mut CgroupSock = prog.try_into().map_err(map_err)?;
+                sock.load().map_err(map_err)?;
+                let prog_fd = sock.fd().map_err(map_err)?.as_fd().as_raw_fd();
+                match sock.attach(borrowed_cg, CgroupAttachMode::Single) {
+                    Ok(link_id) => {
+                        if let Ok(link) = sock.take_link(link_id) {
+                            std::mem::forget(link);
+                        }
+                    }
+                    Err(link_err) => {
+                        legacy_attach_fd(
+                            "sb_ebpf_rel_cookie",
+                            cgroup_fd,
+                            prog_fd,
+                            ATTACH_INET_SOCK_RELEASE,
+                            &link_err,
+                        )?;
+                        legacy.push(LegacyCgroupAttachment {
+                            attach_type: ATTACH_INET_SOCK_RELEASE,
+                            prog_fd,
+                        });
+                    }
+                }
+            }
+            for (peer_name, attach_type) in [
+                ("sb_ebpf_peer4_c", ATTACH_INET4_GETPEERNAME),
+                (
+                    if ipv6 {
+                        "sb_ebpf_peer6_c"
+                    } else {
+                        "sb_ebpf_peer6_mapped_c"
+                    },
+                    ATTACH_INET6_GETPEERNAME,
+                ),
+            ] {
+                match attach_sock_addr(&mut bpf, peer_name, borrowed_cg, cgroup_fd, attach_type) {
+                    Ok(Some(att)) => legacy.push(att),
+                    Ok(None) => {}
+                    Err(err) => {
+                        tracing::debug!(
+                            "optional cgroup getpeername '{peer_name}' unavailable: {err}"
+                        );
+                    }
+                }
             }
         }
-        // Optional getpeername restoration; older kernels tolerate skipping.
-        for peer_name in [
-            "sb_ebpf_peer4_c",
-            if ipv6 {
-                "sb_ebpf_peer6_c"
-            } else {
-                "sb_ebpf_peer6_mapped_c"
-            },
-        ] {
-            if let Err(err) = attach_sock_addr(&mut bpf, peer_name, fd) {
-                tracing::debug!("optional cgroup getpeername '{peer_name}' unavailable: {err}");
-            }
-        }
+        self.legacy_attachments = legacy;
         tracing::info!(
-            "attached cgroup eBPF backend at {} (variant {:?})",
+            "attached cgroup eBPF backend at {} (variant {:?}, legacy={})",
             self.cgroup_path.display(),
-            self.variant
+            self.variant,
+            !self.legacy_attachments.is_empty()
         );
         Ok(())
     }
@@ -359,7 +449,9 @@ fn attach_sock_addr(
     bpf: &mut Ebpf,
     prog_name: &str,
     fd: std::os::fd::BorrowedFd<'_>,
-) -> io::Result<()> {
+    cgroup_fd: RawFd,
+    attach_type: u32,
+) -> io::Result<Option<LegacyCgroupAttachment>> {
     let prog: &mut CgroupSockAddr = bpf
         .program_mut(prog_name)
         .ok_or_else(|| io::Error::other(format!("missing cgroup program {prog_name}")))?
@@ -367,14 +459,125 @@ fn attach_sock_addr(
         .map_err(map_err)?;
     prog.load()
         .map_err(|err| io::Error::other(format!("verify {prog_name}: {err}")))?;
-    let link_id = prog
-        .attach(fd, CgroupAttachMode::Single)
-        .or_else(|_| prog.attach(fd, CgroupAttachMode::AllowMultiple))
-        .map_err(|err| io::Error::other(format!("attach {prog_name}: {err}")))?;
-    if let Ok(link) = prog.take_link(link_id) {
-        std::mem::forget(link);
+    let prog_fd = prog.fd().map_err(map_err)?.as_fd().as_raw_fd();
+    match prog.attach(fd, CgroupAttachMode::Single) {
+        Ok(link_id) => {
+            if let Ok(link) = prog.take_link(link_id) {
+                std::mem::forget(link);
+            }
+            Ok(None)
+        }
+        Err(link_err) => {
+            legacy_attach_fd(prog_name, cgroup_fd, prog_fd, attach_type, &link_err)?;
+            Ok(Some(LegacyCgroupAttachment {
+                attach_type,
+                prog_fd,
+            }))
+        }
     }
-    Ok(())
+}
+
+fn legacy_attach_fd(
+    prog_name: &str,
+    cgroup_fd: RawFd,
+    prog_fd: RawFd,
+    attach_type: u32,
+    link_err: &aya::programs::ProgramError,
+) -> io::Result<()> {
+    match bpf_prog_attach(cgroup_fd, prog_fd, attach_type, BPF_FLAG_ALLOW_MULTI) {
+        Ok(()) => Ok(()),
+        Err(multi_err) => {
+            // Only fall back to unflagged BPF_PROG_ATTACH when this target cgroup hook is empty,
+            // never clobbering an existing foreign owner (such as Android netd on cgroup root).
+            if matches!(bpf_prog_query_count(cgroup_fd, attach_type), Ok(0))
+                && bpf_prog_attach(cgroup_fd, prog_fd, attach_type, 0).is_ok()
+            {
+                return Ok(());
+            }
+            Err(io::Error::other(format!(
+                "attach {prog_name}: bpf_link_create failed ({link_err:?}); legacy BPF_PROG_ATTACH failed ({multi_err})"
+            )))
+        }
+    }
+}
+
+fn bpf_prog_attach(
+    cgroup_fd: RawFd,
+    prog_fd: RawFd,
+    attach_type: u32,
+    flags: u32,
+) -> io::Result<()> {
+    let mut attr = BpfProgAttachAttr {
+        target_fd: u32::try_from(cgroup_fd).unwrap_or(0),
+        attach_bpf_fd: u32::try_from(prog_fd).unwrap_or(0),
+        attach_type,
+        attach_flags: flags,
+        replace_bpf_fd: 0,
+    };
+    // SAFETY: `attr` is a valid `BPF_PROG_ATTACH` attribute struct for the duration of the syscall.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            BPF_CMD_PROG_ATTACH,
+            &mut attr,
+            std::mem::size_of::<BpfProgAttachAttr>(),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn bpf_prog_detach(cgroup_fd: RawFd, prog_fd: RawFd, attach_type: u32) -> io::Result<()> {
+    let mut attr = BpfProgAttachAttr {
+        target_fd: u32::try_from(cgroup_fd).unwrap_or(0),
+        attach_bpf_fd: u32::try_from(prog_fd).unwrap_or(0),
+        attach_type,
+        attach_flags: 0,
+        replace_bpf_fd: 0,
+    };
+    // SAFETY: `attr` is a valid `BPF_PROG_DETACH` attribute struct for the duration of the syscall.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            BPF_CMD_PROG_DETACH,
+            &mut attr,
+            std::mem::size_of::<BpfProgAttachAttr>(),
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn bpf_prog_query_count(cgroup_fd: RawFd, attach_type: u32) -> io::Result<u32> {
+    let mut attr = BpfProgQueryAttr {
+        target_fd: u32::try_from(cgroup_fd).unwrap_or(0),
+        attach_type,
+        query_flags: 0,
+        attach_flags: 0,
+        prog_ids: 0,
+        prog_cnt: 0,
+        prog_attach_flags: 0,
+    };
+    // SAFETY: `attr` is a valid `BPF_PROG_QUERY` attribute struct for the duration of the syscall.
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_bpf,
+            BPF_CMD_PROG_QUERY,
+            &mut attr,
+            std::mem::size_of::<BpfProgQueryAttr>(),
+        )
+    };
+    if rc == 0 {
+        Ok(attr.prog_cnt)
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 fn populate_cgroup_policies(
