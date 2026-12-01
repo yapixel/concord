@@ -1,16 +1,40 @@
+use std::collections::HashSet;
+
 use serde_json::Value;
 
 use crate::Map;
+use crate::dns::{DnsConfig, EnhancedMode};
 use crate::error::{ConfigError, Result};
 use crate::lenient::{self, Fields};
 use crate::net::{IpCidr, parse_cidr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EbpfDnsMode {
-    #[default]
     Hijack,
+    #[default]
     RespectPolicy,
     Off,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EbpfLocalDataPlane {
+    #[default]
+    Cgroup,
+    SocketAssign,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EbpfSharedDataPlane {
+    #[default]
+    PacketRewrite,
+    SocketAssign,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EbpfFakeIpIcmp {
+    #[default]
+    Off,
+    Reply,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,37 +49,86 @@ pub struct EbpfUidRange {
     pub end: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbpfVpnServerBypassConfig {
     pub enable: bool,
+    pub enable_tcp: bool,
+    pub enable_udp: bool,
     pub vpn_interface_address: Vec<IpCidr>,
     pub ports: Vec<EbpfPortRange>,
     pub cidrs: Vec<IpCidr>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl Default for EbpfVpnServerBypassConfig {
+    fn default() -> Self {
+        EbpfVpnServerBypassConfig {
+            enable: false,
+            enable_tcp: true,
+            enable_udp: true,
+            vpn_interface_address: Vec::new(),
+            ports: Vec::new(),
+            cidrs: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbpfLocalConfig {
     pub enable: bool,
+    pub data_plane: EbpfLocalDataPlane,
+    pub cgroup_path: String,
     pub dns_mode: EbpfDnsMode,
     pub ipv6: bool,
     pub enable_tcp: bool,
     pub enable_udp: bool,
+    pub bypass_private_address: bool,
+    pub bypass_rule_set: Vec<String>,
     pub include_uid: Vec<EbpfUidRange>,
     pub exclude_uid: Vec<EbpfUidRange>,
+    pub include_android_user: Vec<u32>,
+    pub include_package: Vec<String>,
+    pub exclude_package: Vec<String>,
     pub bypass_ports: Vec<EbpfPortRange>,
     pub bypass_cidrs: Vec<IpCidr>,
     pub bypass_exclude_cidrs: Vec<IpCidr>,
     pub vpn_server_bypass: EbpfVpnServerBypassConfig,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+impl Default for EbpfLocalConfig {
+    fn default() -> Self {
+        EbpfLocalConfig {
+            enable: false,
+            data_plane: EbpfLocalDataPlane::Cgroup,
+            cgroup_path: String::new(),
+            dns_mode: EbpfDnsMode::RespectPolicy,
+            ipv6: false,
+            enable_tcp: true,
+            enable_udp: true,
+            bypass_private_address: true,
+            bypass_rule_set: Vec::new(),
+            include_uid: Vec::new(),
+            exclude_uid: Vec::new(),
+            include_android_user: Vec::new(),
+            include_package: Vec::new(),
+            exclude_package: Vec::new(),
+            bypass_ports: Vec::new(),
+            bypass_cidrs: Vec::new(),
+            bypass_exclude_cidrs: Vec::new(),
+            vpn_server_bypass: EbpfVpnServerBypassConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbpfSharedConfig {
     pub enable: bool,
+    pub data_plane: EbpfSharedDataPlane,
     pub interfaces: Vec<String>,
     pub default_interface: bool,
     pub dns_mode: EbpfDnsMode,
     pub ipv6: bool,
     pub bypass_private_address: bool,
+    pub bypass_rule_set: Vec<String>,
     pub include_source_cidr: Vec<IpCidr>,
     pub exclude_source_cidr: Vec<IpCidr>,
     pub include_mac_address: Vec<[u8; 6]>,
@@ -65,15 +138,43 @@ pub struct EbpfSharedConfig {
     pub bypass_exclude_cidrs: Vec<IpCidr>,
 }
 
+impl Default for EbpfSharedConfig {
+    fn default() -> Self {
+        EbpfSharedConfig {
+            enable: false,
+            data_plane: EbpfSharedDataPlane::PacketRewrite,
+            interfaces: Vec::new(),
+            default_interface: false,
+            dns_mode: EbpfDnsMode::RespectPolicy,
+            ipv6: false,
+            bypass_private_address: true,
+            bypass_rule_set: Vec::new(),
+            include_source_cidr: Vec::new(),
+            exclude_source_cidr: Vec::new(),
+            include_mac_address: Vec::new(),
+            exclude_mac_address: Vec::new(),
+            bypass_ports: Vec::new(),
+            bypass_cidrs: Vec::new(),
+            bypass_exclude_cidrs: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EbpfConfig {
     pub enable: bool,
     pub tag: String,
     pub tc_priority: u16,
     pub udp_timeout_secs: u64,
+    pub udp_fragment: bool,
+    pub fakeip_icmp: EbpfFakeIpIcmp,
     pub local: EbpfLocalConfig,
     pub shared: EbpfSharedConfig,
 }
+
+const ANDROID_USER_RANGE: u64 = 100_000;
+const MAX_ANDROID_USER_ID: u64 =
+    ((u32::MAX as u64 - 1) - (ANDROID_USER_RANGE - 1)) / ANDROID_USER_RANGE;
 
 impl EbpfConfig {
     pub fn from_map(map: &Map) -> Result<EbpfConfig> {
@@ -88,10 +189,12 @@ impl EbpfConfig {
         };
         let tc_priority = first_u16(map, &["tc-priority", "tc_priority"])?;
         let udp_timeout_secs = first_u64(map, &["udp-timeout", "udp_timeout"])?;
+        let udp_fragment = first_bool(map, &["udp-fragment", "udp_fragment"])?.unwrap_or(false);
+        let fakeip_icmp = parse_fakeip_icmp(&first_string(map, &["fakeip-icmp", "fakeip_icmp"])?)?;
 
         let local_map = sub_map(map, "local")?;
         let shared_map = sub_map(map, "shared")?;
-        let local = parse_local(&local_map)?;
+        let mut local = parse_local(&local_map)?;
         let shared = parse_shared(&shared_map)?;
 
         let enable = match top_enable {
@@ -102,42 +205,49 @@ impl EbpfConfig {
             }
             None => local.enable || shared.enable,
         };
-        let mut out = EbpfConfig {
+        if enable && !local.enable && !shared.enable {
+            local.enable = true;
+            local.enable_tcp = true;
+            local.enable_udp = true;
+        }
+        if enable && fakeip_icmp == EbpfFakeIpIcmp::Reply {
+            let has_local_tc = local.enable && local.data_plane == EbpfLocalDataPlane::SocketAssign;
+            if !has_local_tc && !shared.enable {
+                return Err(ConfigError::new(
+                    "ebpf.fakeip-icmp=reply requires local.data-plane=socket_assign or shared interception enabled",
+                ));
+            }
+        }
+        Ok(EbpfConfig {
             enable,
             tag,
             tc_priority,
             udp_timeout_secs,
+            udp_fragment,
+            fakeip_icmp,
             local,
             shared,
-        };
-        if out.enable && !out.local.enable && !out.shared.enable {
-            out.local.enable = true;
-            out.local.enable_tcp = true;
-            out.local.enable_udp = true;
-        }
-        Ok(out)
+        })
     }
 }
 
 fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
     if map.is_empty() {
-        return Ok(EbpfLocalConfig {
-            enable_tcp: true,
-            enable_udp: true,
-            ..Default::default()
-        });
+        return Ok(EbpfLocalConfig::default());
     }
     let enable = first_bool(map, &["enable", "enabled"])?.unwrap_or(false);
-    let dp = first_string(map, &["data-plane", "data_plane"])?;
-    if !dp.is_empty() && dp != "socket_assign" {
-        return Err(ConfigError::new(format!(
-            "ebpf.local.data-plane '{dp}': only 'socket_assign' is supported"
-        )));
-    }
+    let data_plane = parse_local_data_plane(&first_string(map, &["data-plane", "data_plane"])?)?;
+    let cgroup_path = normalize_cgroup_path(
+        &first_string(map, &["cgroup-path", "cgroup_path"])?,
+        data_plane,
+    )?;
     let dns_mode = parse_dns_mode(&first_string(map, &["dns-mode", "dns_mode"])?)?;
     let ipv6 = first_bool(map, &["ipv6"])?.unwrap_or(false);
     let enable_tcp = first_bool(map, &["tcp"])?.unwrap_or(true);
     let enable_udp = first_bool(map, &["udp"])?.unwrap_or(true);
+    let bypass_private_address =
+        first_bool(map, &["bypass-private-address", "bypass_private_address"])?.unwrap_or(true);
+    let bypass_rule_set = parse_string_list(map, &["bypass-rule-set", "bypass_rule_set"])?;
 
     let mut include_uid = parse_uid_ints(map, &["include-uid", "include_uid"])?;
     include_uid.extend(parse_uid_ranges(
@@ -149,6 +259,10 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
         map,
         &["exclude-uid-range", "exclude_uid_range"],
     )?);
+    let include_android_user =
+        parse_android_users(map, &["include-android-user", "include_android_user"])?;
+    let include_package = parse_string_list(map, &["include-package", "include_package"])?;
+    let exclude_package = parse_string_list(map, &["exclude-package", "exclude_package"])?;
 
     let bypass_ports = parse_port_spec(
         map,
@@ -159,16 +273,28 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
     let bypass_exclude_cidrs = parse_cidr_list(map, &["bypass-exclude", "bypass_exclude"])?;
 
     let vpn_map = sub_map_any(map, &["vpn-server-bypass", "vpn_server_bypass"])?;
-    let vpn_server_bypass = parse_vpn_bypass(&vpn_map)?;
+    let vpn_server_bypass = parse_vpn_bypass(&vpn_map, enable_tcp, enable_udp)?;
+    if vpn_server_bypass.enable && data_plane != EbpfLocalDataPlane::SocketAssign {
+        return Err(ConfigError::new(
+            "ebpf.local.vpn-server-bypass requires local.data-plane=socket_assign",
+        ));
+    }
 
     Ok(EbpfLocalConfig {
         enable,
+        data_plane,
+        cgroup_path,
         dns_mode,
         ipv6,
         enable_tcp,
         enable_udp,
+        bypass_private_address,
+        bypass_rule_set,
         include_uid,
         exclude_uid,
+        include_android_user,
+        include_package,
+        exclude_package,
         bypass_ports,
         bypass_cidrs,
         bypass_exclude_cidrs,
@@ -176,17 +302,33 @@ fn parse_local(map: &Map) -> Result<EbpfLocalConfig> {
     })
 }
 
-fn parse_vpn_bypass(map: &Map) -> Result<EbpfVpnServerBypassConfig> {
+fn parse_vpn_bypass(
+    map: &Map,
+    local_tcp: bool,
+    local_udp: bool,
+) -> Result<EbpfVpnServerBypassConfig> {
     if map.is_empty() {
-        return Ok(EbpfVpnServerBypassConfig::default());
+        return Ok(EbpfVpnServerBypassConfig {
+            enable_tcp: local_tcp,
+            enable_udp: local_udp,
+            ..Default::default()
+        });
     }
     let enable = first_bool(map, &["enable", "enabled"])?.unwrap_or(false);
+    let (enable_tcp, enable_udp) = parse_vpn_network(map, local_tcp, local_udp)?;
     let vpn_interface_address =
         parse_cidr_list(map, &["vpn-interface-address", "vpn_interface_address"])?;
     let ports = parse_port_spec(map, &["port"], &["port-range", "port_range"])?;
     let cidrs = parse_cidr_list(map, &["ip-cidr", "ip_cidr", "cidr"])?;
+    if cidrs.iter().any(|c| c.prefix == 0) {
+        return Err(ConfigError::new(
+            "ebpf.local.vpn-server-bypass.ip-cidr must not contain a default route",
+        ));
+    }
     Ok(EbpfVpnServerBypassConfig {
         enable,
+        enable_tcp,
+        enable_udp,
         vpn_interface_address,
         ports,
         cidrs,
@@ -198,12 +340,7 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
         return Ok(EbpfSharedConfig::default());
     }
     let enable = first_bool(map, &["enable", "enabled"])?.unwrap_or(false);
-    let dp = first_string(map, &["data-plane", "data_plane"])?;
-    if !dp.is_empty() && dp != "socket_assign" {
-        return Err(ConfigError::new(format!(
-            "ebpf.shared.data-plane '{dp}': only 'socket_assign' is supported"
-        )));
-    }
+    let data_plane = parse_shared_data_plane(&first_string(map, &["data-plane", "data_plane"])?)?;
     let interfaces = parse_string_list(map, &["interface"])?;
     let default_interface =
         first_bool(map, &["default-interface", "default_interface"])?.unwrap_or(false);
@@ -211,6 +348,7 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
     let ipv6 = first_bool(map, &["ipv6"])?.unwrap_or(false);
     let bypass_private_address =
         first_bool(map, &["bypass-private-address", "bypass_private_address"])?.unwrap_or(true);
+    let bypass_rule_set = parse_string_list(map, &["bypass-rule-set", "bypass_rule_set"])?;
     let include_source_cidr =
         parse_cidr_list(map, &["include-source-cidr", "include_source_cidr"])?;
     let exclude_source_cidr =
@@ -227,11 +365,13 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
 
     Ok(EbpfSharedConfig {
         enable,
+        data_plane,
         interfaces,
         default_interface,
         dns_mode,
         ipv6,
         bypass_private_address,
+        bypass_rule_set,
         include_source_cidr,
         exclude_source_cidr,
         include_mac_address,
@@ -244,11 +384,130 @@ fn parse_shared(map: &Map) -> Result<EbpfSharedConfig> {
 
 fn parse_dns_mode(val: &str) -> Result<EbpfDnsMode> {
     match val {
-        "" | "hijack" => Ok(EbpfDnsMode::Hijack),
-        "respect-policy" | "respect_policy" => Ok(EbpfDnsMode::RespectPolicy),
+        "" | "respect-policy" | "respect_policy" => Ok(EbpfDnsMode::RespectPolicy),
+        "hijack" => Ok(EbpfDnsMode::Hijack),
         "off" => Ok(EbpfDnsMode::Off),
         other => Err(ConfigError::new(format!("unknown ebpf dns-mode '{other}'"))),
     }
+}
+
+fn parse_local_data_plane(val: &str) -> Result<EbpfLocalDataPlane> {
+    match val {
+        "" | "cgroup" => Ok(EbpfLocalDataPlane::Cgroup),
+        "socket_assign" | "socket-assign" => Ok(EbpfLocalDataPlane::SocketAssign),
+        other => Err(ConfigError::new(format!(
+            "unknown ebpf.local.data-plane '{other}'"
+        ))),
+    }
+}
+
+fn parse_shared_data_plane(val: &str) -> Result<EbpfSharedDataPlane> {
+    match val {
+        "" | "packet_rewrite" | "packet-rewrite" => Ok(EbpfSharedDataPlane::PacketRewrite),
+        "socket_assign" | "socket-assign" => Ok(EbpfSharedDataPlane::SocketAssign),
+        other => Err(ConfigError::new(format!(
+            "unknown ebpf.shared.data-plane '{other}'"
+        ))),
+    }
+}
+
+fn parse_fakeip_icmp(val: &str) -> Result<EbpfFakeIpIcmp> {
+    match val {
+        "" | "off" => Ok(EbpfFakeIpIcmp::Off),
+        "reply" => Ok(EbpfFakeIpIcmp::Reply),
+        other => Err(ConfigError::new(format!(
+            "unknown ebpf.fakeip-icmp '{other}'"
+        ))),
+    }
+}
+
+fn normalize_cgroup_path(raw: &str, dp: EbpfLocalDataPlane) -> Result<String> {
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    if dp != EbpfLocalDataPlane::Cgroup {
+        return Err(ConfigError::new(
+            "ebpf.local.cgroup-path requires local.data-plane=cgroup",
+        ));
+    }
+    if !raw.starts_with('/') {
+        return Err(ConfigError::new("ebpf.local.cgroup-path must be absolute"));
+    }
+    let mut parts = Vec::new();
+    for seg in raw.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    Ok(if parts.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", parts.join("/"))
+    })
+}
+
+fn parse_vpn_network(map: &Map, local_tcp: bool, local_udp: bool) -> Result<(bool, bool)> {
+    let items = parse_string_list(map, &["network"])?;
+    if items.is_empty() {
+        return Ok((local_tcp, local_udp));
+    }
+    let (mut tcp, mut udp) = (false, false);
+    for item in items {
+        match item.as_str() {
+            "tcp" => {
+                if !local_tcp {
+                    return Err(ConfigError::new(
+                        "ebpf.local.vpn-server-bypass.network 'tcp' is not enabled by local",
+                    ));
+                }
+                tcp = true;
+            }
+            "udp" => {
+                if !local_udp {
+                    return Err(ConfigError::new(
+                        "ebpf.local.vpn-server-bypass.network 'udp' is not enabled by local",
+                    ));
+                }
+                udp = true;
+            }
+            other => {
+                return Err(ConfigError::new(format!(
+                    "unknown ebpf.local.vpn-server-bypass.network '{other}'"
+                )));
+            }
+        }
+    }
+    Ok((tcp, udp))
+}
+
+fn parse_android_users(map: &Map, keys: &[&str]) -> Result<Vec<u32>> {
+    for key in keys {
+        if let Some(val) = map.get(*key)
+            && !val.is_null()
+        {
+            let Value::Array(items) = val else {
+                return Err(ConfigError::new(format!("ebpf.{key}: expected array")));
+            };
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let n = lenient::to_i128(item)
+                    .ok_or_else(|| ConfigError::new(format!("ebpf.{key}: expected user id")))?;
+                let uid = u32::try_from(n)
+                    .ok()
+                    .filter(|v| u64::from(*v) <= MAX_ANDROID_USER_ID)
+                    .ok_or_else(|| {
+                        ConfigError::new(format!("invalid ebpf.local.include-android-user: {n}"))
+                    })?;
+                out.push(uid);
+            }
+            return Ok(out);
+        }
+    }
+    Ok(Vec::new())
 }
 
 fn sub_map(map: &Map, key: &str) -> Result<Map> {
@@ -473,102 +732,39 @@ fn parse_mac(text: &str) -> Result<[u8; 6]> {
     Ok(mac)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn parses_local_socket_assign_and_vpn_bypass() {
-        let map: Map = serde_json::from_value(json!({
-            "enable": true,
-            "local": {
-                "enable": true,
-                "data-plane": "socket_assign",
-                "ipv6": false,
-                "vpn-server-bypass": {
-                    "enable": true,
-                    "port": [500, 4500, 2408],
-                    "ip-cidr": ["162.159.192.0/24"]
-                }
-            }
-        }))
-        .unwrap();
-        let cfg = EbpfConfig::from_map(&map).unwrap();
-        assert!(cfg.enable);
-        assert!(cfg.local.enable);
-        assert!(cfg.local.vpn_server_bypass.enable);
-        assert_eq!(cfg.local.vpn_server_bypass.ports.len(), 3);
-        assert_eq!(cfg.local.vpn_server_bypass.cidrs.len(), 1);
+pub(crate) fn check_ebpf_profile(
+    ebpf: &EbpfConfig,
+    dns: &DnsConfig,
+    provider_names: &HashSet<&str>,
+) -> Result<()> {
+    if !ebpf.enable {
+        return Ok(());
     }
-
-    #[test]
-    fn profile_loads_top_level_ebpf_section() {
-        let yaml = r#"
-mode: rule
-ebpf:
-  enable: true
-  tag: ebpf-main
-  local:
-    enable: true
-    data-plane: socket_assign
-    dns-mode: respect-policy
-    ipv6: true
-    vpn-server-bypass:
-      enable: true
-      port:
-        - 500
-      port-range:
-        - "4500:4501"
-  shared:
-    enable: true
-    interface:
-      - wlan0
-    default-interface: false
-rules:
-  - MATCH,DIRECT
-"#;
-        let loaded = crate::load_str(yaml, &crate::LoadOptions::default()).unwrap();
-        assert!(loaded.ebpf.enable);
-        assert_eq!(loaded.ebpf.tag, "ebpf-main");
-        assert!(loaded.ebpf.local.enable);
-        assert_eq!(loaded.ebpf.local.dns_mode, EbpfDnsMode::RespectPolicy);
-        assert!(loaded.ebpf.local.vpn_server_bypass.enable);
-        assert_eq!(loaded.ebpf.local.vpn_server_bypass.ports.len(), 2);
-        assert!(loaded.ebpf.shared.enable);
-        assert_eq!(loaded.ebpf.shared.interfaces, vec!["wlan0"]);
+    for (scope, list) in [
+        ("local", &ebpf.local.bypass_rule_set),
+        ("shared", &ebpf.shared.bypass_rule_set),
+    ] {
+        if let Some(missing) = list
+            .iter()
+            .find(|name| !provider_names.contains(name.as_str()))
+        {
+            return Err(ConfigError::new(format!(
+                "ebpf.{scope}.bypass-rule-set: rule-set '{missing}' not found"
+            )));
+        }
     }
-
-    #[test]
-    fn bypass_exclude_parses_into_force_intercept_not_bypass_cidrs() {
-        let map: Map = serde_json::from_value(json!({
-            "enable": true,
-            "local": {
-                "enable": true,
-                "bypass-cidr": ["10.0.0.0/8"],
-                "bypass-exclude": ["10.88.0.0/16"]
-            },
-            "shared": {
-                "enable": true,
-                "bypass-private-address": false,
-                "bypass-cidr": ["192.168.0.0/16"],
-                "bypass-exclude": ["192.168.50.1/32"]
-            }
-        }))
-        .unwrap();
-        let cfg = EbpfConfig::from_map(&map).unwrap();
-        assert_eq!(cfg.local.bypass_cidrs.len(), 1);
-        assert_eq!(cfg.local.bypass_exclude_cidrs.len(), 1);
-        assert_eq!(
-            cfg.local.bypass_exclude_cidrs[0].to_string(),
-            "10.88.0.0/16"
-        );
-        assert_eq!(cfg.shared.bypass_cidrs.len(), 1);
-        assert_eq!(cfg.shared.bypass_exclude_cidrs.len(), 1);
-        assert_eq!(
-            cfg.shared.bypass_exclude_cidrs[0].to_string(),
-            "192.168.50.1/32"
-        );
-        assert!(!cfg.shared.bypass_private_address);
+    if ebpf.fakeip_icmp == EbpfFakeIpIcmp::Reply {
+        let has_fakeip = dns.enhanced_mode == EnhancedMode::FakeIp
+            && (dns.fake_ip_range.is_some() || dns.fake_ip_range6.is_some());
+        if !has_fakeip {
+            return Err(ConfigError::new(
+                "ebpf.fakeip-icmp=reply requires dns.enhanced-mode=fake-ip with fake-ip-range",
+            ));
+        }
     }
+    Ok(())
 }
+
+#[cfg(test)]
+#[path = "ebpf_tests.rs"]
+mod tests;

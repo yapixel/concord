@@ -675,7 +675,7 @@ pub fn load_raw(mut raw: RawConfig, options: &LoadOptions) -> Result<Profile> {
         &mut report,
         &mut general.modes,
     )?;
-    check_fake_ip_sets(&dns, &provider_names)?;
+    check_profile_sets(&dns, &ebpf, &provider_names)?;
 
     let flag = |map: &Map, key: &str| {
         map.get(key)
@@ -744,6 +744,15 @@ fn collect_dns_modes(dns: &DnsConfig, modes: &mut Vec<String>) {
             modes.push(trimmed.to_string());
         }
     }
+}
+
+fn check_profile_sets(
+    dns: &DnsConfig,
+    ebpf: &EbpfConfig,
+    provider_names: &HashSet<&str>,
+) -> Result<()> {
+    check_fake_ip_sets(dns, provider_names)?;
+    crate::ebpf::check_ebpf_profile(ebpf, dns, provider_names)
 }
 
 fn check_fake_ip_sets(dns: &DnsConfig, provider_names: &HashSet<&str>) -> Result<()> {
