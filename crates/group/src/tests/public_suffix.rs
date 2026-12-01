@@ -139,11 +139,11 @@ fn psl_was_built_from_the_pinned_list() {
     let lock = std::fs::read_to_string(lock_path).expect("Cargo.lock");
     let locked = lock
         .split("[[package]]")
-        .find(|package| package.contains("\nname = \"psl\"\n"))
+        .find(|package| package.lines().any(|line| line.trim() == "name = \"psl\""))
         .and_then(|package| {
             package
                 .lines()
-                .find_map(|line| line.strip_prefix("version = "))
+                .find_map(|line| line.trim().strip_prefix("version = "))
         })
         .map(|version| version.trim_matches('"').to_owned());
     let pinned = data("VERSION")

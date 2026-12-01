@@ -2,4 +2,6 @@
 crates/config/tests/golden/* text eol=lf
 crates/config/tests/data/modules/* text eol=lf
 schema/*.json text eol=lf
+Cargo.lock text eol=lf
+fuzz/Cargo.lock text eol=lf
 vendor/** -text
