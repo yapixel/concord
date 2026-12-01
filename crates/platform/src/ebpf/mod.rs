@@ -11,6 +11,8 @@ mod backend;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod cgroup;
 #[cfg(any(target_os = "linux", target_os = "android"))]
+mod elf_patch;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod guard;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod icmp_reply;

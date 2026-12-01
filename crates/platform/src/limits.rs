@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) use unix::raise_memlock_limit;
 #[cfg(unix)]
 pub use unix::{FdPressure, fd_limit, open_fd_count, raise_fd_limit};
 #[cfg(windows)]
@@ -77,6 +79,33 @@ mod unix {
             }
         }
         fd_limit()
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn raise_memlock_limit() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let unlimited = libc::rlimit {
+                rlim_cur: libc::RLIM_INFINITY,
+                rlim_max: libc::RLIM_INFINITY,
+            };
+            // SAFETY: `unlimited` is a valid in-pointer for `RLIMIT_MEMLOCK`.
+            if unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &unlimited) } == 0 {
+                return;
+            }
+            let mut cur = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: `cur` is a valid out-pointer for `RLIMIT_MEMLOCK`.
+            if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut cur) } == 0
+                && cur.rlim_cur < cur.rlim_max
+            {
+                cur.rlim_cur = cur.rlim_max;
+                // SAFETY: `cur` is a valid in-pointer for `RLIMIT_MEMLOCK`.
+                let _ = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &cur) };
+            }
+        });
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]

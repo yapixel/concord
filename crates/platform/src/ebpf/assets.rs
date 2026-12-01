@@ -101,9 +101,11 @@ pub(crate) fn load_bpf_bytes(obj: BpfObject) -> io::Result<Vec<u8>> {
 
     #[cfg(target_endian = "little")]
     {
+        crate::limits::raise_memlock_limit();
         let mut decoder = GzDecoder::new(compressed);
         let mut out = Vec::new();
         decoder.read_to_end(&mut out)?;
+        super::elf_patch::patch_bpf_object(obj, &mut out)?;
         Ok(out)
     }
 }
